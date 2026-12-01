@@ -877,6 +877,24 @@ def test_a_nan_in_some_trials_leaves_the_nyquist_bin_recorded(data):
     assert result.attrs["nyquist_frequency"] == 125.0
 
 
+@pytest.mark.parametrize(
+    ("n_fft", "first_bin", "nyquist"),
+    [(2, 0, 125.0), (3, 0, None), (1, 0, None), (90, 2, None)],
+    ids=["two bins, even", "two bins, odd", "one bin", "grid starting above 0 Hz"],
+)
+def test_small_and_offset_one_sided_grids_record_what_they_show(
+    data, n_fft, first_bin, nyquist
+):
+    """The smallest even length has the bins 0 Hz and Nyquist, and records the
+    second. An odd length's two bins, a single bin, and a grid that does not
+    start at 0 Hz show no Nyquist bin and record none."""
+    one_sided = _one_sided_dataarray(data[:n_fft], np.fft.rfftfreq(n_fft, 1 / 250))
+    result = fourier_connectivity(
+        one_sided.isel(frequency=slice(first_bin, None)), method="power", is_one_sided=True
+    )
+    assert result.attrs.get("nyquist_frequency") == nyquist
+
+
 def test_a_result_without_provenance_still_takes_its_last_bin_as_nyquist(data):
     """A result that does not come from this package's wrappers (no
     ``output_schema_version``) records nothing about its grid, so the last bin
