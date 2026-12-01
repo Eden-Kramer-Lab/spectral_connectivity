@@ -1656,7 +1656,6 @@ class Connectivity:
             # array there.
             owned = mark_readonly_if_supported(value.copy(order="K"))
         value = owned
-        previous = getattr(self, "_fourier_coefficients", None)
         self._fourier_coefficients = value
         self.clear_cache()
         # On reassignment (not initial construction), a change in the number of
@@ -1680,14 +1679,10 @@ class Connectivity:
         weights_stale = observation_weights is not None and (
             tuple(observation_weights.shape) != expected_weight_shape
         )
-        # Coefficients with other time windows, FFT bins or tapers come from
-        # another transform, and nothing says its observations are segments of
-        # each trial in time; other trials alone do not change what they are.
-        segments_stale = getattr(self, "_observations_are_time_segments", False) and (
-            frequencies_stale
-            or time_stale
-            or (previous is not None and previous.shape[2] != value.shape[2])
-        )
+        # Nothing says newly assigned coefficients are segments of each trial
+        # in time, whatever their shape: as many tapers of one window have the
+        # shape of the segments. (At construction the flag is set afterwards.)
+        segments_stale = getattr(self, "_observations_are_time_segments", False)
         if segments_stale:
             self._observations_are_time_segments = False
         if frequencies_stale or time_stale or weights_stale:
@@ -1717,10 +1712,10 @@ class Connectivity:
                 self._observation_weights = None
         elif segments_stale:
             warnings.warn(
-                "Reassigning fourier_coefficients changed the number of observations "
-                "per trial, so observations_are_time_segments was reset to False: "
-                "nothing says the new observations are segments of each trial in "
-                "time. If they are, construct a new Connectivity with "
+                "Reassigning fourier_coefficients reset observations_are_time_segments "
+                "to False: nothing says the new observations are segments of each "
+                "trial in time, as the ones they replace were, and not tapers of the "
+                "same samples. If they are, construct a new Connectivity with "
                 "observations_are_time_segments=True.",
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
@@ -3017,9 +3012,9 @@ class Connectivity:
         leaves out one observation at a time only when it is ``True``.
 
         Reassigning :attr:`fourier_coefficients` resets it to ``False``, with a
-        warning, when the new coefficients have a different number of time
-        windows, FFT bins or tapers; coefficients of the same shape are taken
-        to be observations of the same kind.
+        warning if it was ``True``: nothing says the new coefficients are
+        segments, whatever their shape. Construct a new ``Connectivity`` with
+        ``observations_are_time_segments=True`` if they are.
 
         .. versionadded:: 3.0
         """

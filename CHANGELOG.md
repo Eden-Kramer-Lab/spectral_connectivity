@@ -192,9 +192,8 @@ The migration guide for code written against 2.x is
   `observations_are_time_segments`, records (`Welch` sets it, labeled
   results record it, and `Connectivity(..., observations_are_time_segments=
   True)` states it for coefficients passed directly, which are otherwise
-  taken as tapers; reassigning `fourier_coefficients` with a different
-  number of time windows, FFT bins or tapers resets it to `False`, with a
-  warning). `delay` is reduced on the bins of its `frequency_range`, as in
+  taken as tapers; reassigning `fourier_coefficients` resets it to `False`,
+  with a warning if it was `True`). `delay` is reduced on the bins of its `frequency_range`, as in
   the wrappers, and is refused with its `frequency_resolution`, which leaves
   the bins between the ones it keeps NaN, so that every band would be NaN.
   `transformation="circular"` makes the band mean circular for
