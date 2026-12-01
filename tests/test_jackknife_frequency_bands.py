@@ -2195,6 +2195,59 @@ def test_a_measure_without_a_frequency_axis_is_refused_for_bands(anti_phase_conn
 # --- delay, one-sided coefficients, reassigned coefficients ------------------
 
 
+def test_bands_of_delay_with_frequency_resolution_are_refused(monkeypatch):
+    """With ``frequency_resolution`` delay leaves the bins between the ones it
+    keeps NaN, so every band would be NaN: the jackknife refuses, before delay
+    is computed. The wrappers are not changed: they return those bands with
+    the request's other measures, which are as they would be alone."""
+    rng = np.random.default_rng(0)
+    leader = rng.standard_normal((503, 6))
+    signals = np.stack([leader[3:], leader[:-3]], axis=-1)
+    bands = {"low": (10, 20), "high": (30, 40)}
+    connectivity = Connectivity.from_transform(Multitaper(signals, sampling_frequency=500))
+    # What is refused: every band of the thinned delay is NaN.
+    thinned = xr.DataArray(
+        connectivity.delay(frequency_range=(5, 50), frequency_resolution=4),
+        dims=("time", "frequency", "candidate", "source", "target"),
+        coords={
+            "frequency": connectivity.frequencies[
+                (connectivity.frequencies >= 5) & (connectivity.frequencies <= 50)
+            ]
+        },
+        attrs={"measure": "delay"},
+    )
+    assert np.isfinite(thinned).any()
+    assert np.isnan(frequency_band_reduce(thinned, bands)).all()
+
+    request = {
+        "sampling_frequency": 500,
+        "frequency_range": (5, 50),
+        "connectivity_kwargs": {"frequency_resolution": 4},
+    }
+    labeled = multitaper_connectivity(
+        signals, method=["delay", "phase_slope_index"], frequency_bands=bands, **request
+    )
+    assert np.isnan(labeled["delay"]).all()
+    # Bands leave phase_slope_index as computed over the range.
+    phase_slope = multitaper_connectivity(signals, method="phase_slope_index", **request)
+    assert np.isfinite(phase_slope).any()
+    np.testing.assert_array_equal(labeled["phase_slope_index"].values, phase_slope.values)
+
+    _refuse_computing(monkeypatch, "delay")
+    with pytest.raises(
+        ValueError,
+        match="frequency_bands cannot reduce delay computed with frequency_resolution=4",
+    ) as error:
+        connectivity.jackknife(
+            "delay",
+            leave_out="trial",
+            frequency_bands=bands,
+            frequency_range=(5, 50),
+            frequency_resolution=4,
+        )
+    assert "Omit frequency_resolution" in str(error.value)
+
+
 def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
     """Two-sided FFT coefficients of real noise and the same as one-sided
     coefficients scaled to the same power, with their grids at 1 Hz spacing."""

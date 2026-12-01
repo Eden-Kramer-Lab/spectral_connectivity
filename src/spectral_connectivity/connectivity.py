@@ -3343,6 +3343,7 @@ class Connectivity:
         # These modules import this one, so their helpers are imported here.
         from spectral_connectivity._frequency_bands import (
             _band_reducer,
+            _check_bands_of_delay,
             _frequency_reduced_message,
             _requests_two_sided_density,
         )
@@ -3379,6 +3380,8 @@ class Connectivity:
                 "the band power. Pass one_sided=True (or omit it)."
             )
             raise ValueError(msg)
+        if method == "delay":
+            _check_bands_of_delay(method_kwargs)
         frequencies = self.frequencies
         if _consumes_frequency_range(method):
             frequencies = frequencies[
@@ -3531,8 +3534,10 @@ class Connectivity:
             that are segments in time (:attr:`observations_are_time_segments`,
             recorded by ``Connectivity.from_transform(Welch(...))``, or passed
             to the constructor). ``delay`` is reduced on the bins of its
-            ``frequency_range``, as in the wrappers. ``None`` (the default)
-            keeps every frequency.
+            ``frequency_range``, as in the wrappers, and is refused with its
+            ``frequency_resolution``, which leaves the bins between the ones
+            it keeps NaN, so that every band would be NaN. ``None`` (the
+            default) keeps every frequency.
         frequency_reduction : {"mean", "integral"}, default="mean"
             How ``frequency_bands`` combine a band's bins, as in
             :func:`~spectral_connectivity.frequency_band_reduce`: the mean
@@ -3608,7 +3613,8 @@ class Connectivity:
             band request :func:`~spectral_connectivity.frequency_band_reduce`
             refuses, ``"integral"`` with ``one_sided=False``, a measure
             without a frequency axis (``phase_slope_index``, ``group_delay``),
-            and leaving out tapers of the same samples (see Notes).
+            ``delay`` with ``frequency_resolution``, and leaving out tapers of
+            the same samples (see Notes).
 
         Notes
         -----

@@ -195,7 +195,9 @@ The migration guide for code written against 2.x is
   taken as tapers; reassigning `fourier_coefficients` with a different
   number of time windows, FFT bins or tapers resets it to `False`, with a
   warning). `delay` is reduced on the bins of its `frequency_range`, as in
-  the wrappers. `transformation="circular"` makes the band mean circular for
+  the wrappers, and is refused with its `frequency_resolution`, which leaves
+  the bins between the ones it keeps NaN, so that every band would be NaN.
+  `transformation="circular"` makes the band mean circular for
   a measure the package does not know to be a phase. A band integral of
   one-sided coefficients, which do not record their FFT length, takes the last
   bin as the Nyquist bin only when its coefficients are real.
