@@ -102,22 +102,27 @@ class JackknifeResult:
         is trial ``k // n_tapers``, taper ``k % n_tapers``) or per trial
         (``leave_out="trial"``), in order, without the units that observation
         weights drop from every bin, and band-reduced with
-        ``frequency_bands``. A replicate is NaN in a bin that never had the
-        unit it leaves out (see ``Connectivity.n_valid_observations``), since
-        leaving that unit out removes nothing there.
-        :func:`jackknife_confidence_interval` skips it, so passing
-        ``estimate`` and ``replicates`` back reproduces the interval wherever
-        the measure is defined in every replicate of a unit the bin has
-        (where it is not, the jackknife's interval is NaN and the function's
-        skips that replicate). The array is the one the interval was computed
-        from, ``n_replicates`` times the memory of ``estimate``. From
+        ``frequency_bands``. Each is the measure of the data without that
+        unit, everywhere: in a bin that never had the unit (see
+        ``Connectivity.n_valid_observations``) leaving it out removes
+        nothing, so the replicate is the estimate there, and
+        ``replicate_is_valid`` marks it as not counting. Passing ``estimate``,
+        ``replicates`` and ``replicate_is_valid`` back to
+        :func:`jackknife_confidence_interval` reproduces the interval. The
+        array is the one the interval was computed from, ``n_replicates``
+        times the memory of ``estimate``. From
         :func:`jackknife_confidence_interval`, ``leave_one_out`` itself (not a
         copy).
 
         For an interval on another statistic of the measure (a difference
         between bands, a ratio of two pairs), compute it from ``estimate``
         and from each replicate and pass both to
-        :func:`jackknife_confidence_interval`.
+        :func:`jackknife_confidence_interval`. A statistic that combines bins
+        with different units (a difference between two time windows that
+        artifacts took different trials from) changes when any of those units
+        is left out, so every replicate counts in it: pass no
+        ``replicate_is_valid``, or one that marks only the units none of its
+        bins has.
     frequency_bands : dict of str to (float, float), or None
         The bands of :meth:`Connectivity.jackknife`'s ``frequency_bands``, in
         the order of the estimate's band axis (``list(frequency_bands)`` names
@@ -132,8 +137,29 @@ class JackknifeResult:
         :func:`jackknife_confidence_interval`); ``None`` for a result built
         directly.
     leave_out : {"observation", "trial"} or None
-        The unit :meth:`Connectivity.jackknife` left out; ``None`` from
-        :func:`jackknife_confidence_interval`, which is given the replicates.
+        :meth:`Connectivity.jackknife`'s ``leave_out`` as it was passed;
+        ``None`` from :func:`jackknife_confidence_interval`, which is given
+        the replicates. ``"observation"`` leaves out whatever the
+        expectation averages, so see ``leave_out_unit`` for what that was.
+    replicate_is_valid : array of bool, or None
+        Which replicates count in each element of the estimate: an array that
+        broadcasts against ``replicates``, ``(n_replicates, ...)``, ``False``
+        where the bin never had the unit the replicate leaves out. ``None``
+        when every replicate counts everywhere. From
+        :meth:`Connectivity.jackknife` it is set whether or not the
+        replicates are kept, with one entry per replicate and bin and length
+        1 on the measure's other axes: index it as you index the replicates
+        for a statistic that drops one of those axes. From
+        :func:`jackknife_confidence_interval` it is the ``replicate_is_valid``
+        given.
+    leave_out_unit : {"trial", "taper", "segment"} or None
+        What one replicate of :meth:`Connectivity.jackknife` left out: a
+        whole trial (``leave_out="trial"``, ``expectation_type="trials"``, or
+        one taper per trial), one taper of a trial's window, or one segment
+        of a trial in time (``Connectivity.observations_are_time_segments``).
+        Replicates that left out tapers must not be combined across
+        frequencies (see the Notes of :meth:`Connectivity.jackknife`).
+        ``None`` from :func:`jackknife_confidence_interval`.
     """
 
     estimate: NDArray[np.floating]
@@ -147,6 +173,8 @@ class JackknifeResult:
     frequency_reduction: str | None = None
     leave_out: str | None = None
     interval_center: str | None = None
+    replicate_is_valid: NDArray[np.bool_] | None = None
+    leave_out_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -470,6 +498,7 @@ def jackknife_confidence_interval(
         "identity", "log", "fisher", "fisher_squared", "circular"
     ] = "identity",
     interval_center: Literal["estimate", "bias_corrected"] = "estimate",
+    replicate_is_valid: NDArray[np.bool_] | None = None,
 ) -> JackknifeResult:
     """Summarize leave-one-out replicates with a jackknife confidence interval.
 
@@ -480,10 +509,9 @@ def jackknife_confidence_interval(
     leave_one_out : array, shape (n_observations, ...)
         Replicates with one observation omitted each, stacked on the first
         axis; the remaining axes must match ``estimate``. A NaN replicate is
-        missing and skipped: each element's interval is the jackknife of its
-        own non-NaN replicates (see Notes), as for the ``replicates`` of
-        :meth:`Connectivity.jackknife` where observation weights drop a unit
-        from some bins.
+        an undefined value of the measure and makes its element's interval
+        NaN; mark a replicate that should not count with
+        ``replicate_is_valid`` instead.
     confidence_level : float, default=0.95
         Two-sided coverage of the interval, in (0, 1). The critical value is
         the Student t quantile with ``n_observations - 1`` degrees of freedom,
@@ -505,6 +533,15 @@ def jackknife_confidence_interval(
         No measure is known here, so the bounds are not clipped into a value
         range: a bias-corrected interval of a nonnegative measure can lie
         below 0 (``Connectivity.jackknife`` clips it).
+    replicate_is_valid : array of bool, optional
+        Which replicates count in each element: an array that broadcasts
+        against ``leave_one_out``, ``False`` where a replicate left out a
+        unit the element never had, so that leaving it out removed nothing
+        (``JackknifeResult.replicate_is_valid`` of
+        :meth:`Connectivity.jackknife`, where observation weights drop a unit
+        from some bins). Each element's interval is the jackknife of the
+        replicates that count in it (see Notes). ``None`` (the default)
+        counts every replicate in every element.
 
     Returns
     -------
@@ -513,22 +550,25 @@ def jackknife_confidence_interval(
         bounds, all on the original scale and with the shape of ``estimate``.
         The standard error is converted back with the local delta method.
         ``replicates`` is ``leave_one_out``. ``n_observations`` is the number
-        of replicates, or, if any is NaN, each element's count of the non-NaN
-        replicates it used (an array of ``estimate``'s shape; 0 where it is
-        NaN for having too few).
+        of replicates, or, with ``replicate_is_valid``, each element's count
+        of the replicates it used (an array that broadcasts against
+        ``estimate``; 0 where it is NaN for having too few).
 
     Notes
     -----
-    NaN replicates are skipped element by element: an element with ``n``
-    non-NaN replicates has their jackknife, ``n - 1`` degrees of freedom and a
-    Student t critical value on them, as :meth:`Connectivity.jackknife` forms
-    each bin's interval from the units the bin keeps. An element left with
-    fewer than 3 (fewer than given, if 2 were given) is NaN, with a
-    ``UserWarning``, also as there. An element whose replicates are all NaN
-    is NaN without one. :meth:`Connectivity.jackknife` skips only the
-    replicates of units a bin never had: a replicate left NaN by the measure
-    itself makes its interval NaN, where this function skips it. Other non-finite replicates are values: an infinite
-    one makes its element's interval infinite or NaN.
+    With ``replicate_is_valid``, an element in which ``n`` replicates count
+    has their jackknife, ``n - 1`` degrees of freedom and a Student t critical
+    value on them, as :meth:`Connectivity.jackknife` forms each bin's interval
+    from the units the bin keeps. An element left with fewer than 3 (fewer
+    than given, if 2 were given) is NaN, with a ``UserWarning``, also as
+    there. An element in which no replicate counts is NaN without one. The
+    value of a replicate that does not count is ignored.
+
+    A replicate that counts and is NaN makes its element's interval NaN: the
+    measure is undefined without that observation, which is the one it
+    depends on most, so an interval of the others would be too narrow. Other
+    non-finite replicates are values too: an infinite one makes its element's
+    interval infinite or NaN.
 
     For ``"circular"`` the replicates are unwrapped onto the branch nearest the
     estimate, the interval is formed on that linear scale, and the bounds are
@@ -579,18 +619,34 @@ def jackknife_confidence_interval(
     if replicates.shape[0] < 2:
         msg = "Jackknife inference requires at least 2 observations."
         raise ValueError(msg)
-    # A NaN replicate is a missing one.
-    is_missing = np.isnan(replicates)
+    if replicate_is_valid is not None:
+        replicate_is_valid = np.asarray(replicate_is_valid)
+        if replicate_is_valid.dtype != bool:
+            msg = (
+                "replicate_is_valid must be a boolean array, got dtype "
+                f"{replicate_is_valid.dtype}."
+            )
+            raise TypeError(msg)
+        try:
+            broadcast_shape = np.broadcast_shapes(replicate_is_valid.shape, replicates.shape)
+        except ValueError:
+            broadcast_shape = None
+        if broadcast_shape != replicates.shape:
+            msg = (
+                "replicate_is_valid must broadcast against leave_one_out, of shape "
+                f"{replicates.shape}; got shape {replicate_is_valid.shape}."
+            )
+            raise ValueError(msg)
     return _jackknife_interval(
         estimate_array,
         replicates,
         confidence_level=confidence_level,
         transformation=transformation,
         interval_center=interval_center,
-        replicate_is_valid=~is_missing if bool(is_missing.any()) else None,
+        replicate_is_valid=replicate_is_valid,
         describe_too_few=lambda n_too_few, n_elements, threshold: (
             f"jackknife_confidence_interval: {n_too_few} of {n_elements} elements "
-            f"have fewer than {threshold} non-NaN replicates"
+            f"have fewer than {threshold} replicates that replicate_is_valid counts"
         ),
     )
 
@@ -630,6 +686,8 @@ def _jackknife_interval(
         (elements with none are not counted); no warning when ``None``.
     """
     n_replicates = replicates.shape[0]
+    given_replicate_is_valid = replicate_is_valid
+    counted = True if replicate_is_valid is None else replicate_is_valid
     if transformation == "identity":
         transformed_estimate = estimate
         transformed_replicates = replicates
@@ -637,7 +695,7 @@ def _jackknife_interval(
         derivative = np.ones_like(estimate)
     elif transformation == "log":
         n_nonpositive = int(
-            np.count_nonzero(estimate <= 0) + np.count_nonzero(replicates <= 0)
+            np.count_nonzero(estimate <= 0) + np.count_nonzero((replicates <= 0) & counted)
         )
         if n_nonpositive:
             warnings.warn(
@@ -742,6 +800,7 @@ def _jackknife_interval(
         transformation=transformation,
         replicates=replicates,
         interval_center=interval_center,
+        replicate_is_valid=given_replicate_is_valid,
     )
 
 

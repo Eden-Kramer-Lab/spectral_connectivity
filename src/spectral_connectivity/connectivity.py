@@ -3512,7 +3512,9 @@ class Connectivity:
             for an interval on another statistic of the measure through
             :func:`~spectral_connectivity.statistics.jackknife_confidence_interval`.
             They take ``n_replicates`` times the memory of the estimate, so
-            they are dropped unless asked for.
+            they are dropped unless asked for. Where observation weights drop
+            a unit from some bins, pass ``JackknifeResult.replicate_is_valid``
+            along with them (see Notes).
         interval_center : {"estimate", "bias_corrected"}, default="estimate"
             Where the interval is centered, on the transformed scale: on the
             estimate, or on the jackknife's bias-corrected estimate (the
@@ -3536,10 +3538,11 @@ class Connectivity:
             in the mapping's order (``(n_time, n_bands, n_signals,
             n_signals)`` for the default expectation), and
             ``JackknifeResult.frequency_bands`` names it
-            (``frequency_reduction`` records the reduction). ``leave_out`` records
-            the unit left out, and with ``keep_replicates=True``
-            ``replicates`` holds the leave-one-out replicates,
-            ``(n_replicates, *estimate.shape)``.
+            (``frequency_reduction`` records the reduction). ``leave_out``
+            records the keyword and ``leave_out_unit`` what one replicate left
+            out (``"trial"``, ``"taper"`` or ``"segment"``), and with
+            ``keep_replicates=True`` ``replicates`` holds the leave-one-out
+            replicates, ``(n_replicates, *estimate.shape)``.
             For directed measures ``[..., i, j]`` is the influence ``i -> j``,
             the same order as the xarray wrapper's ``sel(source=i, target=j)``.
 
@@ -3575,13 +3578,18 @@ class Connectivity:
         Where zero ``observation_weights`` drop observations (the invalid
         windows of ``Multitaper(artifact_samples=...)``, say), each bin's
         interval is the jackknife of the observations it keeps: leaving out an
-        observation the bin does not have gives no replicate there, and the
-        degrees of freedom are its count of kept observations less one
-        (:attr:`n_valid_observations`; ``JackknifeResult.n_observations`` is
-        then one count per bin). With ``leave_out="trial"`` the units are
-        trials, a trial counting in a bin if any of its tapers is kept there.
-        A bin keeping fewer than 3 is NaN, with a warning; one keeping none is
-        NaN without one.
+        observation the bin does not have removes nothing there, so that
+        replicate does not count in it, and the degrees of freedom are its
+        count of kept observations less one (:attr:`n_valid_observations`;
+        ``JackknifeResult.n_observations`` is then one count per bin). With
+        ``leave_out="trial"`` the units are trials, a trial counting in a bin
+        if any of its tapers is kept there. A bin keeping fewer than 3 is NaN,
+        with a warning; one keeping none is NaN without one.
+        ``JackknifeResult.replicate_is_valid`` records which replicates count
+        in which bin. The kept ``replicates`` hold the measure without each
+        unit in every bin, so a statistic that combines bins with different
+        units (a difference between two time windows, say) is computed from
+        all of them.
 
         Circular confidence bounds are wrapped to ``(-pi, pi]``, so when the
         interval crosses ``+/-pi`` the lower bound exceeds the upper bound;
@@ -3790,7 +3798,8 @@ class Connectivity:
         # Where zero weights drop observations, which units each kept bin has:
         # (n_units, *kept observation axes), a unit counting in a bin if it has
         # a nonzero weight at any frequency there. Leaving out a unit a bin
-        # never had gives no replicate there.
+        # never had removes nothing there, so that replicate does not count
+        # in the bin.
         unit_is_valid = None
         if observation_weights is not None:
             positive = observation_weights[..., 0] > 0
@@ -3971,16 +3980,13 @@ class Connectivity:
                         np.clip(bound, low, high) for bound in result.confidence_interval
                     ),
                 )
-        if keep_replicates and replicate_is_valid is not None:
-            # Leaving out a unit a bin never had gives no replicate there (the
-            # interval masked it).
-            np.copyto(leave_one_out, np.nan, where=~replicate_is_valid)
         return replace(
             result,
             replicates=leave_one_out if keep_replicates else None,
             frequency_bands=None if frequency_bands is None else dict(frequency_bands),
             frequency_reduction=None if frequency_bands is None else frequency_reduction,
             leave_out=leave_out,
+            leave_out_unit=units.kind,
         )
 
     @_refused_for_exact_spectrum("surrogate_null")

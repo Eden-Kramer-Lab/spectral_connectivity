@@ -182,8 +182,8 @@ def test_band_jackknife_is_the_jackknife_of_band_reduced_trial_replicates(
     trial, then reduced to the bands by ``frequency_band_reduce``; the interval
     is ``jackknife_confidence_interval`` of those replicates. Where artifacts
     drop a trial from a window, that window's interval is the jackknife of the
-    trials it keeps, and the replicate leaving out a trial it never had is NaN
-    there."""
+    trials it keeps: the replicate leaving out a trial it never had is the
+    estimate there, and ``replicate_is_valid`` marks it as not counting."""
     data = _with_artifacts(time_series) if artifacts else time_series
     multitaper, connectivity = _connectivity(data)
 
@@ -206,16 +206,14 @@ def test_band_jackknife_is_the_jackknife_of_band_reduced_trial_replicates(
     assert result.estimate.shape == estimate.shape == (4, 3, *estimate.shape[2:])
     assert result.transformation == _TRANSFORMATIONS[method]
     np.testing.assert_allclose(result.estimate, estimate, rtol=1e-12, equal_nan=True)
-    np.testing.assert_allclose(
-        result.replicates,
-        np.where(
+    np.testing.assert_allclose(result.replicates, replicates, rtol=1e-12, equal_nan=True)
+    if artifacts:
+        np.testing.assert_array_equal(
+            result.replicate_is_valid,
             valid_windows.T.reshape(_N_TRIALS, 4, *(1,) * (estimate.ndim - 1)),
-            replicates,
-            np.nan,
-        ),
-        rtol=1e-12,
-        equal_nan=True,
-    )
+        )
+    else:
+        assert result.replicate_is_valid is None
     for window, kept in enumerate(valid_windows):
         expected = jackknife_confidence_interval(
             estimate[window],
@@ -234,11 +232,13 @@ def test_band_jackknife_is_the_jackknife_of_band_reduced_trial_replicates(
         )
         _assert_same_interval(window_interval, expected, rtol=1e-11, atol=1e-14)
     if artifacts:
-        assert np.isnan(result.replicates[1, 1]).all()  # trial 1 is not in window 1
-        # Elsewhere a replicate is NaN only where the measure is.
-        np.testing.assert_array_equal(
-            np.isnan(result.replicates[1, 0]), np.isnan(result.estimate[0])
+        # Trial 1 is not in window 1: leaving it out changes nothing there.
+        assert not result.replicate_is_valid[1, 1].any()
+        np.testing.assert_allclose(
+            result.replicates[1, 1], result.estimate[1], rtol=1e-12, equal_nan=True
         )
+        # A replicate is NaN only where the measure is.
+        np.testing.assert_array_equal(np.isnan(result.replicates), np.isnan(replicates))
 
 
 def test_replicates_are_the_measure_without_each_trial_or_observation(time_series):
@@ -340,8 +340,8 @@ def test_replicates_give_an_interval_for_a_custom_statistic(time_series):
 
 def test_replicates_are_kept_only_when_asked_for(time_series):
     """``replicates`` is None by default; asking for it changes nothing else.
-    The result records the bands, in the order of its band axis, and the unit
-    left out."""
+    The result records the bands, in the order of its band axis, and
+    ``leave_out`` as it was passed."""
     _, connectivity = _connectivity(time_series)
     kwargs = {"leave_out": "trial", "frequency_bands": _BANDS}
     default = connectivity.jackknife("magnitude_squared_coherence", **kwargs)
@@ -382,14 +382,20 @@ def test_public_interval_warnings_point_at_the_caller(transformation):
     assert {record.filename for record in caught} == {__file__}
 
 
-def test_two_replicates_with_a_nan_keep_elements_with_both():
+def test_two_replicates_keep_elements_in_which_both_count():
     """With 2 replicates given, the too-few threshold is 2, not 3: an element
-    with both keeps its interval, one with a single replicate is NaN with a
-    warning."""
+    in which both count keeps its interval, one in which a single replicate
+    counts is NaN with a warning."""
     estimate = np.array([0.5, 0.5])
-    replicates = np.array([[0.4, 0.4], [0.6, np.nan]])
-    with pytest.warns(UserWarning, match="1 of 2 elements have fewer than 2 non-NaN"):
-        result = jackknife_confidence_interval(estimate, replicates)
+    replicates = np.array([[0.4, 0.4], [0.6, 0.6]])
+    replicate_is_valid = np.array([[True, True], [True, False]])
+    with pytest.warns(
+        UserWarning,
+        match="1 of 2 elements have fewer than 2 replicates that replicate_is_valid counts",
+    ):
+        result = jackknife_confidence_interval(
+            estimate, replicates, replicate_is_valid=replicate_is_valid
+        )
     np.testing.assert_array_equal(result.n_observations, [2, 0])
     assert np.isfinite(result.standard_error[0])
     assert np.isnan(result.standard_error[1])
@@ -414,16 +420,25 @@ def test_jackknife_result_is_built_from_its_original_fields():
         result.frequency_reduction,
         result.leave_out,
         result.interval_center,
-    ) == (None, None, None, None, None)
+        result.replicate_is_valid,
+        result.leave_out_unit,
+    ) == (None,) * 7
     replicates = np.ones((5, 3))
     direct = jackknife_confidence_interval(estimate, replicates)
     assert direct.replicates is replicates
-    assert (direct.frequency_bands, direct.frequency_reduction, direct.leave_out) == (
-        None,
-        None,
-        None,
-    )
+    assert (
+        direct.frequency_bands,
+        direct.frequency_reduction,
+        direct.leave_out,
+        direct.replicate_is_valid,
+        direct.leave_out_unit,
+    ) == (None,) * 5
     assert direct.interval_center == "estimate"
+    replicate_is_valid = np.ones((5, 3), dtype=bool)
+    masked = jackknife_confidence_interval(
+        estimate, replicates, replicate_is_valid=replicate_is_valid
+    )
+    assert masked.replicate_is_valid is replicate_is_valid
 
 
 @pytest.mark.parametrize("frequency_bands", [None, _BANDS], ids=["frequencies", "bands"])
@@ -431,9 +446,11 @@ def test_jackknife_result_is_built_from_its_original_fields():
 def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
     time_series, leave_out, frequency_bands
 ):
-    """``jackknife_confidence_interval`` skips the NaN replicates of units a
-    window never had, so the estimate and replicates of a jackknife with
-    artifacts give back its interval, window by window."""
+    """The estimate, replicates and ``replicate_is_valid`` of a jackknife with
+    artifacts give back its interval, window by window: the mask keeps the
+    replicates of units a window never had out of its interval. Without the
+    mask every replicate counts everywhere, which is another interval in the
+    window with the gap."""
     data = time_series.copy()
     data[110:118, 2, 0] = np.nan  # a gap in trial 2, window 1
     # Bands leave out tapers only with one taper per trial.
@@ -445,25 +462,36 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
         frequency_bands=frequency_bands,
         keep_replicates=True,
     )
-    assert np.isnan(result.replicates).any()
+    assert not result.replicate_is_valid.all()
+    np.testing.assert_array_equal(
+        np.isnan(result.replicates).any(axis=0), np.isnan(result.estimate)
+    )
 
     passed_back = jackknife_confidence_interval(
-        result.estimate, result.replicates, transformation=result.transformation
+        result.estimate,
+        result.replicates,
+        transformation=result.transformation,
+        replicate_is_valid=result.replicate_is_valid,
     )
 
     _assert_same_interval(passed_back, result)
-    defined = ~np.isnan(result.standard_error)
-    np.testing.assert_array_equal(
-        passed_back.n_observations[defined],
-        np.broadcast_to(result.n_observations, result.estimate.shape)[defined],
+    np.testing.assert_array_equal(passed_back.n_observations, result.n_observations)
+    unmasked = jackknife_confidence_interval(
+        result.estimate, result.replicates, transformation=result.transformation
     )
+    defined = ~np.isnan(result.standard_error[1])  # the window with the gap
+    assert not np.isclose(
+        unmasked.standard_error[1][defined], result.standard_error[1][defined], rtol=1e-3
+    ).any()
+    np.testing.assert_array_equal(unmasked.standard_error[0], result.standard_error[0])
 
 
-def test_a_replicate_the_measure_leaves_undefined_is_nan_only_in_the_jackknife():
-    """The one difference between the two: where the measure is NaN without a
-    unit the bin has (here coherence, when the only trial in which signal 1 has
-    power is left out), the jackknife's interval is NaN, while the replicates
-    passed back get the interval of the others."""
+def test_a_replicate_the_measure_leaves_undefined_makes_the_interval_nan():
+    """Where the measure is NaN without a unit the bin has (here coherence,
+    when the only trial in which signal 1 has power is left out), the interval
+    is NaN, from the jackknife and from its replicates passed back: the
+    measure depends on that unit most, so an interval of the other replicates
+    would be too narrow."""
     rng = np.random.default_rng(0)
     shape = (1, 5, 1, 8, 2)
     coefficients = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
@@ -476,33 +504,51 @@ def test_a_replicate_the_measure_leaves_undefined_is_nan_only_in_the_jackknife()
     assert np.isnan(result.replicates[(0, *element)])
     assert np.isnan(result.standard_error[element])
 
+    assert result.replicate_is_valid is None
     passed_back = jackknife_confidence_interval(
         result.estimate, result.replicates, transformation=result.transformation
     )
 
-    expected = jackknife_confidence_interval(
-        result.estimate[element][np.newaxis],
-        result.replicates[1:][(slice(None), *element)][:, np.newaxis],
-        transformation=result.transformation,
-    )
-    assert passed_back.n_observations[element] == 4
-    np.testing.assert_array_equal(
-        passed_back.standard_error[element], expected.standard_error[0]
-    )
+    assert passed_back.n_observations == 5
+    assert np.isnan(passed_back.standard_error[element])
+    for bound in passed_back.confidence_interval:
+        assert np.isnan(bound[element])
+    _assert_same_interval(passed_back, result)
 
 
-def test_nan_replicates_are_skipped_element_by_element():
-    """Each element's interval is that of its own non-NaN replicates; one
-    left with fewer than 3 is NaN, with a warning, and one with none is NaN."""
+def test_a_nan_replicate_is_not_an_interval_of_the_others():
+    """An estimate of 0.20 whose replicates are NaN once and 0.25 otherwise:
+    the interval is NaN, not the zero-width one of the four equal values."""
+    result = jackknife_confidence_interval(
+        np.array(0.20),
+        np.array([np.nan, 0.25, 0.25, 0.25, 0.25]),
+        transformation="fisher_squared",
+    )
+    assert result.n_observations == 5
+    assert np.isnan(result.standard_error)
+    assert all(np.isnan(bound) for bound in result.confidence_interval)
+
+
+def test_replicates_that_do_not_count_are_left_out_element_by_element():
+    """Each element's interval is that of the replicates ``replicate_is_valid``
+    counts in it, whatever the others hold; one left with fewer than 3 is NaN,
+    with a warning, and one with none is NaN."""
     rng = np.random.default_rng(3)
     replicates = rng.uniform(0.2, 0.8, (6, 4))
     estimate = replicates.mean(axis=0)
-    replicates[[0, 3], 1] = np.nan  # 4 left
-    replicates[:4, 2] = np.nan  # 2 left
-    replicates[:, 3] = np.nan  # none left
+    replicate_is_valid = np.ones(replicates.shape, dtype=bool)
+    replicate_is_valid[[0, 3], 1] = False  # 4 left
+    replicate_is_valid[:4, 2] = False  # 2 left
+    replicate_is_valid[:, 3] = False  # none left
+    replicates[0, 1] = np.nan  # ignored: it does not count
 
-    with pytest.warns(UserWarning, match="1 of 4 elements have fewer than 3 non-NaN"):
-        result = jackknife_confidence_interval(estimate, replicates, transformation="log")
+    with pytest.warns(
+        UserWarning,
+        match="1 of 4 elements have fewer than 3 replicates that replicate_is_valid counts",
+    ):
+        result = jackknife_confidence_interval(
+            estimate, replicates, transformation="log", replicate_is_valid=replicate_is_valid
+        )
 
     for element, kept in ((0, slice(None)), (1, [1, 2, 4, 5])):
         expected = jackknife_confidence_interval(
@@ -1404,8 +1450,8 @@ def test_a_band_with_an_edge_invalid_bin_is_nan_in_every_replicate():
 def test_one_taper_per_trial_with_artifacts_observation_equals_trial():
     """With one taper per trial each observation is a trial, also when
     artifacts drop trials from some windows: ``leave_out="observation"``
-    gives the same replicates (NaN where the window lacks the trial) and
-    interval as ``"trial"``."""
+    gives the same replicates, the same marks of those that do not count
+    (where the window lacks the trial) and the same interval as ``"trial"``."""
     n_fft = 64
     x = _oracle_data(n_fft)
     x[70, 1, 0] = np.nan  # trial 1 dropped from window 1
@@ -1419,9 +1465,16 @@ def test_one_taper_per_trial_with_artifacts_observation_equals_trial():
     }
     by_observation = connectivity.jackknife("power", **kwargs)
     by_trial = connectivity.jackknife("power", leave_out="trial", **kwargs)
-    assert np.isnan(by_trial.replicates[1, 1]).all()
-    assert np.isnan(by_trial.replicates[3, 0]).all()
-    for name in ("estimate", "standard_error", "replicates", "bias_corrected"):
+    assert not by_trial.replicate_is_valid[1, 1].any()
+    assert not by_trial.replicate_is_valid[3, 0].any()
+    assert by_trial.replicate_is_valid.sum() == by_trial.replicate_is_valid.size - 2
+    for name in (
+        "estimate",
+        "standard_error",
+        "replicates",
+        "bias_corrected",
+        "replicate_is_valid",
+    ):
         np.testing.assert_array_equal(
             getattr(by_observation, name), getattr(by_trial, name), err_msg=name
         )
@@ -1607,7 +1660,8 @@ def test_public_function_reproduces_a_weighted_band_bias_corrected_interval(
     time_series, method
 ):
     """With artifacts, bands and kept replicates, the public function given the
-    method's estimate and replicates reproduces its bias-corrected interval."""
+    method's estimate, replicates and ``replicate_is_valid`` reproduces its
+    bias-corrected interval."""
     _, connectivity = _connectivity(_with_artifacts(time_series))
     result = quietly(
         connectivity.jackknife,
@@ -1622,6 +1676,7 @@ def test_public_function_reproduces_a_weighted_band_bias_corrected_interval(
         result.replicates,
         transformation=result.transformation,
         interval_center="bias_corrected",
+        replicate_is_valid=result.replicate_is_valid,
     )
     assert result.interval_center == public.interval_center == "bias_corrected"
     for got, want in zip(public.confidence_interval, result.confidence_interval, strict=True):
@@ -1915,6 +1970,148 @@ def test_band_estimate_is_the_labeled_band_value_for_every_transform(
         **wrapper_kwargs,
     )
     np.testing.assert_array_equal(result.estimate, labeled.values)
+
+
+# --- Replicates, the units they leave out, and which of them count ---------
+
+
+def test_replicates_give_a_statistic_across_windows_with_different_trials():
+    """A different trial has zero weight in each of two windows. The difference
+    between the windows changes when either is left out, so its interval is
+    the jackknife over all five trials, as from the data with each trial
+    deleted; a replicate is not NaN where its window lacks the trial."""
+    rng = np.random.default_rng(1)
+    shape = (2, 5, 1, 16, 1)
+    coefficients = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    weights = np.ones(shape)
+    weights[0, 0] = 0.0  # trial 0 is not in window 0
+    weights[1, 1] = 0.0  # trial 1 is not in window 1
+
+    def difference(power):
+        return power[0] - power[1]
+
+    connectivity = Connectivity(coefficients, observation_weights=weights)
+    result = quietly(
+        connectivity.jackknife,
+        "power",
+        leave_out="trial",
+        keep_replicates=True,
+        one_sided=True,
+    )
+    np.testing.assert_array_equal(
+        result.replicate_is_valid[:, :, 0, 0],
+        [[False, True], [True, False], [True, True], [True, True], [True, True]],
+    )
+    assert np.isfinite(result.replicates).all()
+
+    from_replicates = jackknife_confidence_interval(
+        difference(result.estimate), np.stack([difference(r) for r in result.replicates])
+    )
+
+    deleted = np.stack(
+        [
+            difference(
+                quietly(
+                    Connectivity(
+                        np.delete(coefficients, trial, axis=1),
+                        observation_weights=np.delete(weights, trial, axis=1),
+                    ).power,
+                    one_sided=True,
+                )
+            )
+            for trial in range(5)
+        ]
+    )
+    standard_error = np.sqrt(4 / 5 * np.sum((deleted - deleted.mean(axis=0)) ** 2, axis=0))
+    assert from_replicates.n_observations == 5
+    np.testing.assert_allclose(from_replicates.standard_error, standard_error, rtol=1e-10)
+    # Three of the five replicates, as NaN in the others left, are not enough.
+    three = np.sqrt(2 / 3 * np.sum((deleted[2:] - deleted[2:].mean(axis=0)) ** 2, axis=0))
+    assert not np.isclose(three, standard_error, rtol=0.05).any()
+
+
+def test_a_replicate_that_does_not_count_is_not_warned_about():
+    """The log scale warns about non-positive values that reach the interval;
+    one in a replicate that does not count does not reach it."""
+    estimate = np.array([1.0])
+    replicates = np.array([[1.1], [0.9], [1.2], [-5.0]])
+    replicate_is_valid = np.array([[True], [True], [True], [False]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = jackknife_confidence_interval(
+            estimate, replicates, transformation="log", replicate_is_valid=replicate_is_valid
+        )
+        expected = jackknife_confidence_interval(
+            estimate, replicates[:3], transformation="log"
+        )
+    np.testing.assert_array_equal(result.standard_error, expected.standard_error)
+    with pytest.warns(UserWarning, match="1 non-positive value"):
+        jackknife_confidence_interval(estimate, replicates, transformation="log")
+
+
+@pytest.mark.parametrize(
+    ("replicate_is_valid", "error", "message"),
+    [
+        (np.ones((5, 3)), TypeError, "must be a boolean array, got dtype float64"),
+        (np.ones((4, 3), dtype=bool), ValueError, r"got shape \(4, 3\)"),
+        (np.ones((2, 5, 3), dtype=bool), ValueError, r"got shape \(2, 5, 3\)"),
+    ],
+)
+def test_replicate_is_valid_is_checked(replicate_is_valid, error, message):
+    with pytest.raises(error, match=message):
+        jackknife_confidence_interval(
+            np.ones(3), np.ones((5, 3)), replicate_is_valid=replicate_is_valid
+        )
+
+
+def test_replicate_is_valid_broadcasts_against_the_replicates():
+    """One mark per replicate and bin, as the jackknife's own mask has."""
+    rng = np.random.default_rng(5)
+    replicates = rng.uniform(0.2, 0.8, (6, 2, 3))
+    estimate = replicates.mean(axis=0)
+    replicate_is_valid = np.ones((6, 2, 1), dtype=bool)
+    replicate_is_valid[0, 1] = False
+    result = jackknife_confidence_interval(
+        estimate, replicates, replicate_is_valid=replicate_is_valid
+    )
+    np.testing.assert_array_equal(result.n_observations, [[6], [5]])
+    np.testing.assert_array_equal(
+        result.standard_error[1],
+        jackknife_confidence_interval(estimate[1], replicates[1:, 1]).standard_error,
+    )
+
+
+def test_the_result_records_the_unit_each_replicate_left_out(time_series):
+    """``leave_out`` is the keyword; ``leave_out_unit`` says whether a
+    replicate left out a whole trial, a taper, or a segment in time."""
+    multitaper, tapers = _connectivity(time_series)
+    assert multitaper.n_tapers > 1
+    units = {
+        "tapers": tapers.jackknife("power", one_sided=True),
+        "trials": tapers.jackknife("power", leave_out="trial", one_sided=True),
+        "one taper per trial": _connectivity(time_series, n_tapers=1)[1].jackknife(
+            "power", one_sided=True
+        ),
+        "trials expectation": _connectivity(time_series, expectation_type="trials")[
+            1
+        ].jackknife("power", one_sided=True),
+        "taper expectation": _connectivity(time_series, expectation_type="tapers")[
+            1
+        ].jackknife("power", one_sided=True),
+        "segments": Connectivity.from_transform(
+            Welch(time_series, sampling_frequency=_SAMPLING_FREQUENCY, segment_duration=0.5)
+        ).jackknife("power", one_sided=True),
+    }
+    assert {
+        name: (result.leave_out, result.leave_out_unit) for name, result in units.items()
+    } == {
+        "tapers": ("observation", "taper"),
+        "trials": ("trial", "trial"),
+        "one taper per trial": ("observation", "trial"),
+        "trials expectation": ("observation", "trial"),
+        "taper expectation": ("observation", "taper"),
+        "segments": ("observation", "segment"),
+    }
 
 
 # --- delay, one-sided coefficients, reassigned coefficients ------------------

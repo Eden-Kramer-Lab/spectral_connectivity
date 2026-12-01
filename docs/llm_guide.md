@@ -169,7 +169,9 @@ Prefer the wrapper's labeled results so you never index these by hand.
   For another statistic over frequencies, compute it from the replicates of
   `leave_out="trial"` (`keep_replicates=True`) and pass them to
   `statistics.jackknife_confidence_interval`. Leaving out trials needs at
-  least 3.
+  least 3. `JackknifeResult.leave_out_unit` says what the replicates left out
+  (`"trial"`, `"taper"` or `"segment"`), and where artifacts drop a trial from
+  some bins, `replicate_is_valid` marks the replicates that count in each bin.
 
   ```python
   >>> from spectral_connectivity import Connectivity, Multitaper
@@ -183,7 +185,7 @@ Prefer the wrapper's labeled results so you never index these by hand.
   (1, 1, 2, 2)
   >>> banded.replicates.shape[0]  # one replicate per trial
   20
-  >>> banded.frequency_bands, banded.leave_out
+  >>> banded.frequency_bands, banded.leave_out_unit
   ({'theta': (4, 8)}, 'trial')
 
   ```

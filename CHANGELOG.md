@@ -200,13 +200,23 @@ The migration guide for code written against 2.x is
   leave-one-out replicates as `JackknifeResult.replicates`,
   `(n_replicates, *estimate.shape)`, untransformed, for an interval on any
   other statistic through `jackknife_confidence_interval` (use
-  `leave_out="trial"` replicates for a statistic combining frequencies). A
-  replicate is NaN in a bin that never had the unit it leaves out. They take
-  `n_replicates` times the memory of the estimate, so they are `None` unless
-  requested. `JackknifeResult` also gains `frequency_bands` (the mapping that
-  names the band axis), `frequency_reduction`, `leave_out` and
-  `interval_center`; the five new fields default to `None`, and
-  `jackknife_confidence_interval` sets `replicates` to its input.
+  `leave_out="trial"` replicates for a statistic combining frequencies). They
+  take `n_replicates` times the memory of the estimate, so they are `None`
+  unless requested. Where observation weights drop a unit from some bins, the
+  replicates hold the measure without each unit in every bin (the estimate,
+  in a bin that never had the unit), and the new
+  `JackknifeResult.replicate_is_valid` marks the replicates that count in
+  each bin. `jackknife_confidence_interval(..., replicate_is_valid=...)` takes
+  that mask and forms each element's interval from the replicates that count
+  in it, with a Student t critical value on their count less one; passing a
+  jackknife's `estimate`, `replicates` and `replicate_is_valid` back
+  reproduces its interval. A NaN replicate that counts still makes its
+  element's interval NaN. `JackknifeResult` also gains `frequency_bands` (the
+  mapping that names the band axis), `frequency_reduction`, `leave_out` (the
+  keyword as passed), `leave_out_unit` (what one replicate left out:
+  `"trial"`, `"taper"` or `"segment"`) and `interval_center`; the seven new
+  fields default to `None`, and `jackknife_confidence_interval` sets
+  `replicates` to its input.
 - `Connectivity.jackknife(..., interval_center="bias_corrected")`, and the
   same keyword of `jackknife_confidence_interval`, center the interval on the
   jackknife's bias-corrected estimate (on the transformed scale, same
@@ -770,16 +780,6 @@ The migration guide for code written against 2.x is
   maximum of a 74-point coarse phase grid, so near-equal lobes of the objective
   yield a wrong canonical phase only when two lie within about `2 * pi / 74` of
   each other.
-- `jackknife_confidence_interval` skips NaN replicates element by element:
-  each element's interval is the jackknife of its own non-NaN replicates,
-  with a Student t critical value on their count less one, as
-  `Connectivity.jackknife` forms each bin's interval where observation
-  weights drop units. Callers who passed NaN replicates now get intervals
-  instead of NaN; an element left with fewer than 3 is still NaN, with a
-  warning, and `n_observations` is then one count per element. Passing a
-  jackknife's `estimate` and `replicates` back reproduces its interval
-  wherever the measure is defined in every replicate (the jackknife's
-  interval is NaN where a replicate is NaN for the measure's own reasons).
 - `Connectivity.jackknife` and `jackknife_confidence_interval` use a Student t
   critical value with `n_observations - 1` degrees of freedom (Thomson & Chave
   1991), not the normal quantile, which under-covers at small `n` (Monte Carlo

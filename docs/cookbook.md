@@ -851,6 +851,19 @@ so neither the log nor the `atanh` scale of a coherence applies to it.
 
 Do not average replicates from the default `leave_out="observation"` over
 frequencies: they leave out tapers, and the interval comes out too narrow.
+`result.leave_out_unit` records what each replicate left out (`"trial"`,
+`"taper"` or `"segment"`).
+
+Where artifacts drop a trial from some time windows only, each replicate still
+holds the measure without that trial in every window, and
+`result.replicate_is_valid` marks the replicates that count in each bin (in a
+window that never had the trial, leaving it out changes nothing). Pass it as
+`replicate_is_valid=` for a statistic of one bin, indexed as the replicates
+are: it has one entry per replicate and bin and length 1 on the measure's other
+axes, so for the band difference above, which drops the band axis, it is
+`result.replicate_is_valid[:, :, 0]`. Leave it out for a statistic that
+combines windows with different trials, such as a difference between two
+windows: every trial left out changes that statistic.
 
 ## Select a frequency range
 
