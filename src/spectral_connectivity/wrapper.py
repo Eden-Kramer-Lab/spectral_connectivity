@@ -404,10 +404,15 @@ def frequency_band_reduce(
 
     The Nyquist frequency is each variable's ``nyquist_frequency`` provenance
     attr (0.5 cycles/sample on normalized Fourier grids, half the sampling rate
-    wherever that is known) or the released ``mt_nyquist_frequency``
-    compatibility attr, and otherwise ``result``'s own. If none is recorded,
-    the last bin of a grid starting at 0 Hz is taken to be the Nyquist bin, so
-    reduce such a result before cropping it. Existing ``band``,
+    wherever that is known, and otherwise the last bin of coefficients that
+    show it to be the Nyquist bin) or the released ``mt_nyquist_frequency``
+    compatibility attr, and otherwise ``result``'s own. A result of this
+    package's 3.x wrappers that records none is not known to have a Nyquist
+    bin (one-sided coefficients of an odd FFT length, say), and its last bin is
+    integrated as any other. For any other result without a record, the last
+    bin of a grid starting at 0 Hz is taken to be the Nyquist bin, so reduce
+    such a result before cropping it; a wrapper's result whose attributes an
+    xarray operation dropped is such a result. Existing ``band``,
     ``band_lower``, ``band_upper``, or ``valid_time_band`` coordinates are
     discarded, with a warning: band reduction defines its own.
     """

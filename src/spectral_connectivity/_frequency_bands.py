@@ -95,6 +95,11 @@ def _band_integration_weights(
     return weights
 
 
+# On every result of the 3.x wrappers and each of its variables, which record
+# their grid's Nyquist bin if they know it to have one.
+_WRAPPER_RESULT_ATTR = "output_schema_version"
+
+
 def _recorded_nyquist_frequency(attrs: Mapping[Any, Any]) -> float | None:
     """The Nyquist frequency recorded in a result's or variable's attributes."""
     nyquist_frequency = attrs.get("nyquist_frequency", attrs.get("mt_nyquist_frequency"))
@@ -109,16 +114,20 @@ def _nyquist_frequency(
     ``attrs`` are a result's attributes and ``frequencies`` its grid as
     computed. A result records ``nyquist_frequency`` (or, from 2.x,
     ``mt_nyquist_frequency``) when its sampling rate or normalized grid is
-    known; the grid has a bin there only for an even FFT length. Without it, a
-    grid anchored at 0 is taken to be a complete one-sided spectrum whose last
-    bin is Nyquist. Only the grid as computed can say so: cropping or
-    decimating it makes an interior bin the last one, so pass the grid before
-    either.
+    known, or when its coefficients say that their last bin is the Nyquist
+    bin; the grid has a bin there only for an even FFT length. A result of the
+    3.x wrappers without that record is not known to have a Nyquist bin (an
+    odd FFT length whose rate is not known). Any other result without it says
+    nothing about
+    its grid, and one anchored at 0 is taken to be a complete one-sided
+    spectrum whose last bin is Nyquist. Only the grid as computed can say so:
+    cropping or decimating it makes an interior bin the last one, so pass the
+    grid before either.
     """
     nyquist_frequency = _recorded_nyquist_frequency(attrs)
     if nyquist_frequency is not None:
         return nyquist_frequency
-    if frequencies is None:
+    if frequencies is None or _WRAPPER_RESULT_ATTR in attrs:
         return None
     if frequencies.ndim != 1 or frequencies.size < 2 or frequencies[0] != 0.0:
         return None
@@ -509,8 +518,10 @@ def _reduce_frequency_bands(
 
     ``nyquist_frequency`` is the frequency of the one-sided spectrum's Nyquist
     bin, or ``None`` if the grid does not reach it or is not one-sided. A
-    variable that records its own (a Dataset assembled from result variables
-    has no attributes of its own) is integrated with that one.
+    variable that records its own, or that comes from the 3.x wrappers and so
+    knows of none if it records none (a Dataset assembled from result
+    variables has no attributes of its own), is integrated with its own
+    answer.
 
     ``kept`` is given when ``result`` was left uncropped for an integral (see
     :func:`_band_integration_weights`). The bands are then bands of the kept
@@ -546,16 +557,18 @@ def _reduce_frequency_bands(
 
     def _reduce_dataarray(data: xr.DataArray) -> xr.DataArray:
         measure = str(data.attrs.get("measure", "" if data.name is None else data.name))
-        recorded_nyquist = _recorded_nyquist_frequency(data.attrs)
+        # A variable of the wrappers, which records its grid's Nyquist bin or
+        # knows of none, is integrated with its own answer; any other with
+        # ``result``'s.
+        own_nyquist = _recorded_nyquist_frequency(data.attrs)
+        knows_its_grid = own_nyquist is not None or _WRAPPER_RESULT_ATTR in data.attrs
         reducer = _band_reducer(
             frequencies,
             frequency_bands,
             frequency_reduction=frequency_reduction,
             measure=measure,
             units=data.attrs.get("units"),
-            nyquist_frequency=nyquist_frequency
-            if recorded_nyquist is None
-            else recorded_nyquist,
+            nyquist_frequency=own_nyquist if knows_its_grid else nyquist_frequency,
             circular=circular,
             is_complex=np.iscomplexobj(data),
             kept=kept,

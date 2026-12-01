@@ -186,6 +186,11 @@ def _shared_provenance_attrs(
         # Band integration reads the Nyquist frequency, which a known sampling
         # rate determines even when the transform's record omits it.
         attrs.setdefault("nyquist_frequency", attrs["sampling_frequency"] / 2)
+    if "nyquist_frequency" not in attrs and connectivity._last_bin_is_nyquist():
+        # No rate is known, but the coefficients say that their last bin is
+        # the Nyquist bin. Without this record a result has none (see
+        # ``_nyquist_frequency``).
+        attrs["nyquist_frequency"] = float(connectivity.frequencies[-1])
     attrs.update(
         package="spectral_connectivity",
         package_version=_package_version(),

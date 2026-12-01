@@ -21,6 +21,7 @@ from spectral_connectivity import (
     SpectralTransform,
     VARSpectrum,
     Welch,
+    connectivity_to_xarray,
 )
 from tests._backend_helpers import to_host
 
@@ -334,4 +335,37 @@ def test_documented_scaling_makes_power_a_density(one_sided, n_samples):
     frequency_step = sampling_frequency / n_samples
     np.testing.assert_allclose(
         np.sum(power[0], axis=0) * frequency_step, transform.energy, rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("one_sided", [False, True], ids=["two-sided", "one-sided"])
+@pytest.mark.parametrize("n_samples", [16, 15], ids=["even", "odd"])
+def test_band_power_up_to_the_last_bin_without_a_recorded_rate(one_sided, n_samples):
+    """A transform that records no sampling rate still says, through its
+    coefficients, whether its last bin is the Nyquist bin, which only an even
+    FFT length has. A band ending on the last bin then holds that bin's whole
+    folded cell, and the result records the bin's frequency; for an odd
+    length it holds the half of the cell below the bin, and nothing is
+    recorded."""
+    sampling_frequency = 250.0
+    time_series = np.random.default_rng(4).standard_normal((n_samples, 6, N_SIGNALS))
+    transform = _DensityScaledTransform(time_series, sampling_frequency, one_sided)
+    assert not hasattr(transform, "sampling_frequency")
+    step = sampling_frequency / n_samples
+
+    density = connectivity_to_xarray(transform, method="power")
+    top = float(density.frequency[-1])
+    band_power = connectivity_to_xarray(
+        transform,
+        method="power",
+        frequency_bands={"top": (top - step / 2, top)},
+        frequency_reduction="integral",
+    )
+
+    has_nyquist_bin = n_samples % 2 == 0
+    assert density.attrs.get("nyquist_frequency") == (125.0 if has_nyquist_bin else None)
+    np.testing.assert_allclose(
+        band_power.sel(band="top").values,
+        density.isel(frequency=-1).values * step * (1.0 if has_nyquist_bin else 0.5),
+        rtol=1e-12,
     )

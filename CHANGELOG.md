@@ -1554,6 +1554,19 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   at 8 Hz). An integrated band is labeled `"Band power"` or `"Band
   cross-power"` in `(units)^2` rather than keeping the density's `"Power
   spectral density"` label and `(units)^2/Hz`.
+- *Unreleased:* Band integrals of a result whose sampling rate is not
+  recorded took its last bin as the Nyquist bin whatever the FFT length:
+  one-sided coefficients given to `fourier_connectivity` with a frequency
+  coordinate in Hz, and a transform passed to `connectivity_to_xarray` that
+  records no rate. For an odd length, which has no Nyquist bin, a band ending
+  on the last bin counted the bin's whole cell where half of it lies in the
+  band (band power of 12.68 where the same data as two-sided coefficients
+  gave 6.34, for 9 samples), in the wrapper and in `frequency_band_reduce`
+  applied to its result. The wrappers now record `nyquist_frequency` as the
+  last bin when the coefficients show it to be the Nyquist bin (one-sided
+  coefficients that are real there, as a real signal's are; a two-sided FFT of
+  even length), and a result of theirs without that record has none. A result
+  that does not come from the wrappers is read as before.
 - *Unreleased:* Band integrals keep the Nyquist bin of a frequency coordinate
   that does not hold the Nyquist frequency exactly. The last bin is at
   `nyquist_frequency` by the rule that places a bin on a band's bound, so a
