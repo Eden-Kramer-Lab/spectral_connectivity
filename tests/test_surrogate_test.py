@@ -761,7 +761,9 @@ def test_phase_rotation_uses_the_half_bandwidth_from_the_transform(lagged_connec
         half_bandwidth=2.0,
     )
     with pytest.warns(
-        UserWarning, match="half_bandwidth and time_bins_are_disjoint were reset"
+        UserWarning,
+        match="half_bandwidth, time_bins_are_disjoint and observations_are_time_segments "
+        "were reset",
     ):
         connectivity.fourier_coefficients = _coefficients(
             np.random.default_rng(0), (1, 4, 3, 8, 3)

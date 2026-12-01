@@ -1656,6 +1656,7 @@ class Connectivity:
             # array there.
             owned = mark_readonly_if_supported(value.copy(order="K"))
         value = owned
+        previous = getattr(self, "_fourier_coefficients", None)
         self._fourier_coefficients = value
         self.clear_cache()
         # On reassignment (not initial construction), a change in the number of
@@ -1679,11 +1680,22 @@ class Connectivity:
         weights_stale = observation_weights is not None and (
             tuple(observation_weights.shape) != expected_weight_shape
         )
+        # Coefficients with other time windows, FFT bins or tapers come from
+        # another transform, and nothing says its observations are segments of
+        # each trial in time; other trials alone do not change what they are.
+        segments_stale = getattr(self, "_observations_are_time_segments", False) and (
+            frequencies_stale
+            or time_stale
+            or (previous is not None and previous.shape[2] != value.shape[2])
+        )
+        if segments_stale:
+            self._observations_are_time_segments = False
         if frequencies_stale or time_stale or weights_stale:
             warnings.warn(
                 "Reassigning fourier_coefficients changed the FFT/time geometry; "
                 "incompatible frequency/time coordinates, observation weights, "
-                "half_bandwidth and time_bins_are_disjoint were reset to defaults or "
+                "half_bandwidth, time_bins_are_disjoint and "
+                "observations_are_time_segments were reset to defaults or "
                 "cleared. Construct a new Connectivity "
                 "if you need specific coordinates or weights for the new data.",
                 UserWarning,
@@ -1703,6 +1715,16 @@ class Connectivity:
                 self._time_bins_are_disjoint = False
             if weights_stale:
                 self._observation_weights = None
+        elif segments_stale:
+            warnings.warn(
+                "Reassigning fourier_coefficients changed the number of observations "
+                "per trial, so observations_are_time_segments was reset to False: "
+                "nothing says the new observations are segments of each trial in "
+                "time. If they are, construct a new Connectivity with "
+                "observations_are_time_segments=True.",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
 
     @property
     def expectation_type(self) -> str:
@@ -2993,6 +3015,11 @@ class Connectivity:
         is a keyword of the constructor for coefficients passed directly
         (``False`` unless passed). :meth:`jackknife` with ``frequency_bands``
         leaves out one observation at a time only when it is ``True``.
+
+        Reassigning :attr:`fourier_coefficients` resets it to ``False``, with a
+        warning, when the new coefficients have a different number of time
+        windows, FFT bins or tapers; coefficients of the same shape are taken
+        to be observations of the same kind.
 
         .. versionadded:: 3.0
         """

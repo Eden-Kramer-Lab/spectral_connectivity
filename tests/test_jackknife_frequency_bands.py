@@ -1915,3 +1915,45 @@ def test_band_estimate_is_the_labeled_band_value_for_every_transform(
         **wrapper_kwargs,
     )
     np.testing.assert_array_equal(result.estimate, labeled.values)
+
+
+# --- delay, one-sided coefficients, reassigned coefficients ------------------
+
+
+def test_reassigned_coefficients_are_not_taken_as_segments(time_series):
+    """Coefficients assigned to a Connectivity built from Welch, with another
+    number of tapers or another geometry, are not known to be segments: the
+    flag is reset, with a warning, and a band jackknife refuses to leave out
+    one of them at a time. Other trials of the same shape keep it."""
+    welch = Welch(time_series, sampling_frequency=_SAMPLING_FREQUENCY, segment_duration=0.5)
+    segments = to_host(welch.fft())  # (1, 5, 4, 100, 2)
+
+    connectivity = Connectivity.from_transform(welch)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        connectivity.fourier_coefficients = segments[:, ::-1]  # the same shape
+        connectivity.fourier_coefficients = segments[:, :4]  # fewer trials
+    assert connectivity.observations_are_time_segments
+
+    with pytest.warns(
+        UserWarning,
+        match="changed the number of observations per trial, so "
+        "observations_are_time_segments was reset to False",
+    ):
+        connectivity.fourier_coefficients = segments[:, :, :3]
+    assert not connectivity.observations_are_time_segments
+    with pytest.raises(ValueError, match="cannot leave out one taper at a time"):
+        connectivity.jackknife("magnitude_squared_coherence", frequency_bands=_BANDS)
+
+    connectivity = Connectivity.from_transform(welch)
+    tapers = to_host(
+        Multitaper(
+            time_series, sampling_frequency=_SAMPLING_FREQUENCY, time_halfbandwidth_product=2
+        ).fft()
+    )
+    with pytest.warns(
+        UserWarning,
+        match="changed the FFT/time geometry.*observations_are_time_segments were reset",
+    ):
+        connectivity.fourier_coefficients = tapers
+    assert not connectivity.observations_are_time_segments
