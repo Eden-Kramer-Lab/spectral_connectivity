@@ -2,7 +2,7 @@
 
 import warnings
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -146,6 +146,10 @@ _BAND_VALUE_DESCRIPTIONS = {
 }
 
 
+# The reduced values' name while their coordinates are attached.
+_REDUCED_VARIABLE = "<band-reduced values>"
+
+
 class _BandBins(NamedTuple):
     """The bins one band reads and, for an integral, their weights.
 
@@ -169,7 +173,8 @@ def _band_masks(
 
     The one validation of ``frequency_bands`` and ``frequency_reduction`` for
     :func:`frequency_band_reduce`, the wrappers, and
-    ``Connectivity.jackknife``. Each band's bins are those
+    ``Connectivity.jackknife`` (an integral also needs
+    :func:`_require_bin_widths`). Each band's bins are those
     :func:`_frequency_interval_mask` places in ``[low, high]``, both endpoints
     included, among the bins ``kept`` selects (every bin without it).
 
@@ -224,14 +229,23 @@ def _band_masks(
         mask = np.zeros(frequencies.shape, dtype=bool)
         mask[in_range] = kept_mask
         band_masks_and_bounds.append((mask, band_bounds))
-    # A bin's width is the distance to its neighbours.
-    if frequency_reduction == "integral" and np.count_nonzero(in_range) < 2:
+    return band_masks_and_bounds
+
+
+def _require_bin_widths(
+    frequencies: NDArray[np.floating], frequency_reduction: str, kept: _KeptBins | None
+) -> None:
+    """Refuse an integral over a grid of one bin (of the bins ``kept`` selects).
+
+    A bin's width is the distance to its neighbours.
+    """
+    n_bins = frequencies.size if kept is None else np.count_nonzero(kept[0])
+    if frequency_reduction == "integral" and n_bins < 2:
         msg = (
             "frequency_reduction='integral' needs at least two frequency bins to "
             "know their widths."
         )
         raise ValueError(msg)
-    return band_masks_and_bounds
 
 
 def _band_reduction(
@@ -319,6 +333,25 @@ class _BandReducer:
     reduction: str
     n_frequencies: int
 
+    @property
+    def bins(self) -> NDArray[np.intp]:
+        """The bins of the grid any band reads, sorted."""
+        return np.unique(np.concatenate([band.bins for band in self.bands]))
+
+    def of_bins(self, bins: NDArray[np.intp]) -> "_BandReducer":
+        """This reduction for values that hold only ``bins`` of the grid.
+
+        ``bins`` are sorted and include every bin the bands read (:attr:`bins`).
+        """
+        return replace(
+            self,
+            bands=tuple(
+                _BandBins(np.searchsorted(bins, band.bins), band.weights)
+                for band in self.bands
+            ),
+            n_frequencies=bins.size,
+        )
+
     def __call__(self, values: Any, axis: int) -> Any:
         """``values`` with its frequency axis ``axis`` replaced by the bands.
 
@@ -365,8 +398,8 @@ def _band_reducer(
     The one implementation of band reduction, for
     :func:`frequency_band_reduce`, the wrappers, and
     ``Connectivity.jackknife``: the request is checked by
-    :func:`_band_masks` and :func:`_band_reduction` before anything is
-    computed.
+    :func:`_band_masks`, :func:`_require_bin_widths` and
+    :func:`_band_reduction` before anything is computed.
 
     Parameters
     ----------
@@ -391,6 +424,7 @@ def _band_reducer(
     band_masks_and_bounds = _band_masks(
         frequencies, frequency_bands, frequency_reduction=frequency_reduction, kept=kept
     )
+    _require_bin_widths(frequencies, frequency_reduction, kept)
     reduction = _band_reduction(
         measure, frequency_reduction, circular=circular, units=units, is_complex=is_complex
     )
@@ -463,6 +497,12 @@ def _reduce_frequency_bands(
     if "frequency" not in result.dims:
         msg = "result must have a 'frequency' dimension."
         raise ValueError(msg)
+    frequencies = np.asarray(result.coords["frequency"].values)
+    # Validates the request once, before any warning and any reduction.
+    _band_masks(
+        frequencies, frequency_bands, frequency_reduction=frequency_reduction, kept=kept
+    )
+    band_names = list(frequency_bands)
     discarded = [
         name
         for name in ("band", "band_lower", "band_upper", "valid_time_band")
@@ -480,12 +520,7 @@ def _reduce_frequency_bands(
         # Discard them first: one left on a Dataset would take precedence over
         # the per-band coordinate of each reduced variable.
         result = result.drop_vars(discarded)
-    frequencies = np.asarray(result.coords["frequency"].values)
-    band_names = list(frequency_bands)
-    # Validates the request once, before any variable is reduced.
-    _band_masks(
-        frequencies, frequency_bands, frequency_reduction=frequency_reduction, kept=kept
-    )
+    _require_bin_widths(frequencies, frequency_reduction, kept)
 
     def _reduce_dataarray(data: xr.DataArray) -> xr.DataArray:
         measure = str(data.attrs.get("measure", "" if data.name is None else data.name))
@@ -509,19 +544,26 @@ def _reduce_frequency_bands(
             for key, value in data.coords["frequency"].attrs.items()
             if key == "units"
         }
-        reduced = xr.DataArray(
-            reducer(data.data, data.get_axis_num("frequency")),
-            dims=tuple(
-                "band" if dimension == "frequency" else dimension for dimension in data.dims
-            ),
-            coords={
-                name: coordinate
-                for name, coordinate in data.coords.items()
-                if "frequency" not in coordinate.dims
-            },
-            name=data.name,
-            attrs=dict(data.attrs),
-        ).assign_coords(
+        # Only the bins the bands read are selected, through xarray, before
+        # the values are taken: a variable still on disk loads those alone.
+        bins = reducer.bins
+        if bins.size < reducer.n_frequencies:
+            data = data.isel(frequency=bins)
+            reducer = reducer.of_bins(bins)
+        values = reducer(data.data, data.get_axis_num("frequency"))
+        dims = tuple(
+            "band" if dimension == "frequency" else dimension for dimension in data.dims
+        )
+        # The coordinates off the frequency axis keep their indexes this way; a
+        # DataArray built from a mapping of them would index only the
+        # dimension coordinates.
+        reduced = (
+            data.coords.to_dataset()
+            .drop_dims("frequency")
+            .assign({_REDUCED_VARIABLE: (dims, values, dict(data.attrs))})[_REDUCED_VARIABLE]
+        )
+        reduced.name = data.name
+        reduced = reduced.assign_coords(
             band=band,
             band_lower=(
                 "band",
@@ -535,12 +577,13 @@ def _reduce_frequency_bands(
             ),
         )
         if "valid_time_frequency" in data.coords:
+            # ``data`` and ``reducer`` hold the same bins.
             support = data.coords["valid_time_frequency"]
             reduced = reduced.assign_coords(
                 valid_time_band=xr.concat(
                     [
-                        support.isel(frequency=bins).all("frequency")
-                        for bins, _ in reducer.bands
+                        support.isel(frequency=band_bins).all("frequency")
+                        for band_bins, _ in reducer.bands
                     ],
                     dim="band",
                 )
