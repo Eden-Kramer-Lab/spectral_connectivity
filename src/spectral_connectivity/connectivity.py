@@ -3328,19 +3328,22 @@ class Connectivity:
         frequency_bands: Mapping[str, tuple[float, float]],
         frequency_reduction: str,
         method_kwargs: Mapping[str, Any],
+        *,
+        circular: bool | None = None,
     ) -> "_BandReducer":
         """Validate ``jackknife``'s band request and return its band reduction.
 
         Checked before any measure is computed: the bands and the reduction
         as :func:`frequency_band_reduce` checks them, and the measures it
         cannot band-reduce. ``delay``'s grid is its ``frequency_range``, as
-        in the wrappers.
+        in the wrappers. ``circular`` is :func:`frequency_band_reduce`'s: it
+        says whether a band mean is circular, for a measure whose units do
+        not.
         """
         # These modules import this one, so their helpers are imported here.
         from spectral_connectivity._frequency_bands import (
             _band_reducer,
             _frequency_reduced_message,
-            _nyquist_frequency,
             _requests_two_sided_density,
         )
         from spectral_connectivity._measure_registry import (
@@ -3363,7 +3366,12 @@ class Connectivity:
                     "least 3 trials) is the safer choice."
                 )
             raise ValueError(msg)
-        if frequency_reduction == "integral" and _requests_two_sided_density(method_kwargs):
+        if (
+            frequency_reduction == "integral"
+            # None is power's own default, the one-sided density.
+            and method_kwargs.get("one_sided") is not None
+            and _requests_two_sided_density(method_kwargs)
+        ):
             msg = (
                 "frequency_reduction='integral' integrates the one-sided power "
                 "density, but one_sided=False makes power return the two-sided "
@@ -3380,21 +3388,39 @@ class Connectivity:
                     method_kwargs.get("frequencies_of_interest"),
                 ).mask
             ]
-        # A two-sided FFT grid has a Nyquist bin only for an even length; a
-        # one-sided grid is read as frequency_band_reduce reads one without a
-        # recorded Nyquist frequency.
-        nyquist_frequency = (
-            _nyquist_frequency({}, self.frequencies)
-            if self._is_one_sided
-            else (float(self.frequencies[-1]) if len(self._frequencies) % 2 == 0 else None)
-        )
         return _band_reducer(
             frequencies,
             frequency_bands,
             frequency_reduction=frequency_reduction,
             measure=method,
             units=None if spec is None else spec.units,
-            nyquist_frequency=nyquist_frequency,
+            # Only an integral uses it, and finding it reads the coefficients.
+            nyquist_frequency=(
+                float(self.frequencies[-1])
+                if frequency_reduction == "integral" and self._last_bin_is_nyquist()
+                else None
+            ),
+            circular=circular,
+        )
+
+    def _last_bin_is_nyquist(self) -> bool:
+        """Whether the last non-negative frequency bin is the Nyquist bin.
+
+        Only an even FFT length has one. Two-sided coefficients give their
+        length; one-sided coefficients do not record it, so their last bin is
+        taken to be Nyquist when the grid starts at 0 and that bin's
+        coefficients are real to rounding, as a real signal's are at Nyquist
+        and, but for a bin without power, nowhere else above 0 Hz. (A last bin
+        without a finite coefficient also counts as real; its density is NaN,
+        so the answer changes no band value.)
+        """
+        n_fft_samples = len(self._frequencies)
+        if not self._is_one_sided:
+            return n_fft_samples % 2 == 0
+        return (
+            n_fft_samples >= 2
+            and float(self._frequencies[0]) == 0.0
+            and bool(self._real_to_rounding(np.array([n_fft_samples - 1], dtype=np.intp))[0])
         )
 
     def _frequency_axis(self, method: str, ndim: int) -> int | None:
@@ -3460,6 +3486,12 @@ class Connectivity:
               are clamped at 0, since a magnitude cannot be negative;
             - ``"circular"`` for ``coherence_phase``;
             - ``"identity"`` for every other measure.
+
+            Passing ``"circular"`` says the values are angles, so with
+            ``frequency_bands`` their band mean is circular too (as it is for
+            ``coherence_phase`` in any case). Pass it for a phase-valued
+            measure of your own subclass: its band mean is otherwise
+            arithmetic.
         leave_out : {"observation", "trial"}, default="observation"
             What one leave-one-out replicate omits. ``"observation"`` omits
             one averaged observation (a trial-taper eigencoefficient for
@@ -3506,7 +3538,12 @@ class Connectivity:
             :func:`~spectral_connectivity.frequency_band_reduce`: the mean
             of the measure over the bins in the band (circular for
             ``coherence_phase``), or for ``power`` only, its integral over the
-            band (band power). Ignored without ``frequency_bands``.
+            band (band power). Ignored without ``frequency_bands``. The
+            integral folds the cell of the Nyquist bin, which only an even
+            FFT length has. One-sided coefficients (``is_one_sided=True``) do
+            not record their FFT length, so their last bin is taken to be
+            Nyquist when the grid starts at 0 and that bin's coefficients are
+            real, as a real signal's are at Nyquist.
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
@@ -3765,7 +3802,12 @@ class Connectivity:
             None
             if frequency_bands is None
             else self._jackknife_band_reducer(
-                method, frequency_bands, frequency_reduction, method_kwargs
+                method,
+                frequency_bands,
+                frequency_reduction,
+                method_kwargs,
+                # Angles, by the caller's word: their band mean is circular.
+                circular=True if transformation == "circular" else None,
             )
         )
         units = self._leave_out_units(leave_out)
@@ -3861,6 +3903,7 @@ class Connectivity:
             frequency_axis = self._frequency_axis(method, full_estimate.ndim)
             if (
                 frequency_axis is None
+                or frequency_axis >= full_estimate.ndim
                 or full_estimate.shape[frequency_axis] != band_reducer.n_frequencies
             ):
                 msg = (

@@ -2114,7 +2114,160 @@ def test_the_result_records_the_unit_each_replicate_left_out(time_series):
     }
 
 
+# --- Measures of a subclass --------------------------------------------------
+
+
+class _WithOwnMeasures(Connectivity):
+    """A subclass with measures the registry does not know."""
+
+    def phase_of_my_own(self):
+        return self.coherence_phase()
+
+    def mean_coherence_over_frequency(self):
+        return self.magnitude_squared_coherence().mean(axis=1)
+
+
+@pytest.fixture(scope="module")
+def anti_phase_connectivity():
+    """Two signals in anti-phase: their coherence phase is near +/-pi, where an
+    arithmetic mean of phases is near 0."""
+    rng = np.random.default_rng(6)
+    signals = rng.standard_normal((400, 6, 2))
+    signals[..., 1] = -signals[..., 0] + 0.3 * rng.standard_normal((400, 6))
+    return _WithOwnMeasures.from_transform(
+        Multitaper(
+            signals, sampling_frequency=_SAMPLING_FREQUENCY, time_halfbandwidth_product=2
+        )
+    )
+
+
+def test_a_circular_transformation_makes_the_band_mean_circular(anti_phase_connectivity):
+    """``transformation="circular"`` says the values are angles, so the band
+    mean of a phase the registry does not know is circular, as
+    ``coherence_phase``'s is; without it the mean is arithmetic."""
+    bands = {"wide": (10, 60)}
+    kwargs = {"leave_out": "trial", "frequency_bands": bands}
+    known = anti_phase_connectivity.jackknife("coherence_phase", **kwargs)
+    own = anti_phase_connectivity.jackknife(
+        "phase_of_my_own", transformation="circular", **kwargs
+    )
+    phases = anti_phase_connectivity.coherence_phase()[0, :, 0, 1]
+    in_band = (anti_phase_connectivity.frequencies >= 10) & (
+        anti_phase_connectivity.frequencies <= 60
+    )
+    # The phases straddle +/-pi, so their arithmetic mean is far from pi.
+    assert (phases[in_band] > 3).any()
+    assert (phases[in_band] < -3).any()
+    assert abs(known.estimate[0, 0, 0, 1]) > 3
+    for name in ("estimate", "standard_error"):
+        np.testing.assert_array_equal(getattr(own, name), getattr(known, name))
+    arithmetic = quietly(anti_phase_connectivity.jackknife, "phase_of_my_own", **kwargs)
+    np.testing.assert_allclose(
+        arithmetic.estimate[0, 0, 0, 1], phases[in_band].mean(), rtol=1e-12
+    )
+    assert abs(arithmetic.estimate[0, 0, 0, 1]) < 2
+
+
+def test_a_measure_without_a_frequency_axis_is_refused_for_bands(anti_phase_connectivity):
+    """A subclass's measure with fewer axes than the frequency axis's position
+    gets the refusal that names its shape."""
+    with pytest.raises(
+        ValueError,
+        match=r"cannot reduce 'mean_coherence_over_frequency' to frequency_bands: its "
+        r"result, of shape \(1, 2, 2\), has no axis of its 201 frequencies at position 1",
+    ):
+        anti_phase_connectivity.jackknife(
+            "mean_coherence_over_frequency", leave_out="trial", frequency_bands=_BANDS
+        )
+    scalar = type(
+        "_Scalar",
+        (Connectivity,),
+        {"one_number_per_window": lambda self: self.power(one_sided=True).mean(axis=(1, 2))},
+    )
+    rng = np.random.default_rng(7)
+    shape = (1, 5, 1, 16, 2)
+    with pytest.raises(ValueError, match=r"of shape \(1,\), has no axis of its 9 frequencies"):
+        scalar(rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).jackknife(
+            "one_number_per_window", frequency_bands={"low": (0.05, 0.2)}
+        )
+
+
 # --- delay, one-sided coefficients, reassigned coefficients ------------------
+
+
+def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
+    """Two-sided FFT coefficients of real noise and the same as one-sided
+    coefficients scaled to the same power, with their grids at 1 Hz spacing."""
+    rng = np.random.default_rng(seed)
+    signals = rng.standard_normal((n_trials, n_samples))
+    two_sided = np.fft.fft(signals, axis=-1)
+    one_sided = np.fft.rfft(signals, axis=-1)
+    # Doubled in power, but for 0 Hz and (an even length's) Nyquist bin.
+    last_interior = one_sided.shape[-1] - (1 if n_samples % 2 == 0 else 0)
+    one_sided[:, 1:last_interior] *= np.sqrt(2)
+
+    def shaped(coefficients):
+        return coefficients[np.newaxis, :, np.newaxis, :, np.newaxis]
+
+    return (
+        Connectivity(shaped(two_sided), frequencies=np.fft.fftfreq(n_samples, 1 / n_samples)),
+        Connectivity(
+            shaped(one_sided),
+            frequencies=np.fft.rfftfreq(n_samples, 1 / n_samples),
+            is_one_sided=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
+def test_band_power_of_one_sided_coefficients_is_that_of_the_two_sided(n_samples):
+    """One-sided coefficients do not record their FFT length, and only an even
+    length has a Nyquist bin, whose cell the integral folds. The same data as
+    two-sided and as one-sided coefficients have the same band power up to the
+    last bin, for an odd length (the last bin is 4 Hz, Nyquist 4.5 Hz) and for
+    an even one (the last bin is Nyquist)."""
+    two_sided, one_sided = _real_signal_coefficients(n_samples)
+    np.testing.assert_allclose(
+        one_sided.power(one_sided=True), two_sided.power(one_sided=True), rtol=1e-12
+    )
+    last = float(two_sided.frequencies[-1])
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {"top": (last - 0.5, last), "all": (0, last)},
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    from_two_sided = two_sided.jackknife("power", **kwargs)
+    from_one_sided = one_sided.jackknife("power", **kwargs)
+    np.testing.assert_allclose(from_one_sided.estimate, from_two_sided.estimate, rtol=1e-12)
+    for got, want in zip(
+        from_one_sided.confidence_interval, from_two_sided.confidence_interval, strict=True
+    ):
+        np.testing.assert_allclose(got, want, rtol=1e-10)
+    # The band up to the last bin holds half that bin's cell for an odd length
+    # and the whole folded cell of the Nyquist bin for an even one.
+    density = two_sided.power(one_sided=True)[0, -1, 0]
+    np.testing.assert_allclose(
+        from_one_sided.estimate[0, 0, 0],
+        density * (0.5 if n_samples % 2 else 1.0),
+        rtol=1e-12,
+    )
+
+
+def test_band_power_takes_power_s_default_when_one_sided_is_none(time_series):
+    """``one_sided=None`` is ``power``'s default, the one-sided density, so the
+    band integral accepts it as it accepts leaving it out."""
+    _, connectivity = _connectivity(time_series)
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": _BANDS,
+        "frequency_reduction": "integral",
+    }
+    explicit = connectivity.jackknife("power", one_sided=True, **kwargs)
+    with pytest.warns(Warning, match="one-sided power spectral density"):
+        default = connectivity.jackknife("power", one_sided=None, **kwargs)
+    np.testing.assert_array_equal(default.estimate, explicit.estimate)
+    np.testing.assert_array_equal(default.standard_error, explicit.standard_error)
 
 
 def test_reassigned_coefficients_are_not_taken_as_segments(time_series):
