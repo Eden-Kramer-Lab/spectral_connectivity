@@ -3407,19 +3407,23 @@ class Connectivity:
         Only an even FFT length has one. Two-sided coefficients give their
         length; one-sided coefficients do not record it, so their last bin is
         taken to be Nyquist when the grid starts at 0 and that bin's
-        coefficients are real to rounding, as a real signal's are at Nyquist
-        and, but for a bin without power, nowhere else above 0 Hz. (A last bin
-        without a finite coefficient also counts as real; its density is NaN,
-        so the answer changes no band value.)
+        coefficients are real, as a real signal's are at Nyquist and nowhere
+        else above 0 Hz. Real is to rounding on the scale of the bin's own
+        largest coefficient, not of the largest bin: the last bin of a steep
+        spectrum is far below that and still complex. A bin without a finite,
+        nonzero coefficient shows nothing either way and is not taken to be
+        Nyquist; its density is NaN or 0, so no band value depends on it.
         """
         n_fft_samples = len(self._frequencies)
         if not self._is_one_sided:
             return n_fft_samples % 2 == 0
-        return (
-            n_fft_samples >= 2
-            and float(self._frequencies[0]) == 0.0
-            and bool(self._real_to_rounding(np.array([n_fft_samples - 1], dtype=np.intp))[0])
-        )
+        if n_fft_samples < 2 or float(self._frequencies[0]) != 0.0:
+            return False
+        last_bin = self._fourier_coefficients[..., -1, :]
+        last_bin = xp.where(xp.isfinite(last_bin), last_bin, 0.0)
+        scale = float(xp.max(xp.abs(last_bin)))
+        tolerance = float(np.sqrt(np.finfo(last_bin.real.dtype).eps)) * scale
+        return scale > 0 and bool(xp.all(xp.abs(last_bin.imag) <= tolerance))
 
     def _frequency_axis(self, method: str, ndim: int) -> int | None:
         """The frequency axis of ``method``'s ``ndim``-dimensional result.

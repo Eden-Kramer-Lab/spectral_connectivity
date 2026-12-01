@@ -772,9 +772,10 @@ def test_one_sided_band_power_is_that_of_the_two_sided_coefficients(data, n_fft,
     length has a Nyquist bin, whose cell a band integral folds. The same data
     as one-sided and as two-sided coefficients have the same band power up to
     the last bin: for an odd length that band holds half the last bin's cell,
-    not the whole of it twice over. It holds when the wrapper reduces, and when
-    its unreduced result (alone, or as a variable of a Dataset) is reduced
-    afterward."""
+    not the whole of it. It holds when the wrapper reduces, and when its
+    unreduced result is reduced afterward, alone or as a variable of a Dataset
+    whose own attributes say the last bin is the Nyquist bin: the variable's
+    own record, or its lack of one, decides."""
     data = data[:n_fft]
     step = 250 / n_fft
     two_sided = _fourier_dataarray(data, np.fft.fftfreq(n_fft, 1 / 250))
@@ -792,7 +793,7 @@ def test_one_sided_band_power_is_that_of_the_two_sided_coefficients(data, n_fft,
             )
         full = fourier_connectivity(coefficients, method="power")
         if reduced == "in a dataset":
-            full = xr.Dataset({"power": full})
+            full = xr.Dataset({"power": full}, attrs={"nyquist_frequency": top})
         result = frequency_band_reduce(full, bands, frequency_reduction="integral")
         return result["power"] if reduced == "in a dataset" else result
 
@@ -823,6 +824,57 @@ def test_one_sided_coefficients_record_the_nyquist_bin_they_have(data):
     assert "nyquist_frequency" not in odd.attrs
     for result in (even, odd):
         assert "sampling_frequency" not in result.attrs
+
+
+@pytest.mark.parametrize("last_bin", ["complex64", "nan", "zero"])
+def test_an_odd_length_s_last_bin_is_not_taken_for_a_nyquist_bin(last_bin):
+    """The last bin is judged on its own coefficients. One far below the
+    largest bin, as in a steep spectrum stored as complex64, is still complex
+    on its own scale; one without a finite or a nonzero coefficient shows
+    nothing either way. None of them is recorded as a Nyquist bin."""
+    n_fft = 255
+    rng = np.random.default_rng(913)
+    # A random walk of a random walk: power falls by 80 dB per decade.
+    data = np.cumsum(np.cumsum(rng.standard_normal((n_fft, 3, 2)), axis=0), axis=0)
+    grid = np.fft.rfftfreq(n_fft, 1 / 250)
+    one_sided = _one_sided_dataarray(data, grid)
+    top_cell = {"top": (float(grid[-1]) - 125 / n_fft, float(grid[-1]))}
+    if last_bin == "complex64":
+        one_sided = one_sided.astype(np.complex64)
+        ratio = np.abs(one_sided.values[-1].imag).max() / np.abs(one_sided.values).max()
+        assert ratio < np.sqrt(np.finfo(np.float32).eps)  # real on the largest bin's scale
+    elif last_bin == "nan":
+        one_sided[-1] = np.nan
+    else:
+        one_sided[-1] = 0.0
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the NaN coefficients are warned about
+        result = fourier_connectivity(one_sided, method="power")
+        band_power = fourier_connectivity(
+            one_sided, method="power", frequency_bands=top_cell, frequency_reduction="integral"
+        )
+
+    assert "nyquist_frequency" not in result.attrs
+    if last_bin == "complex64":
+        two_sided = fourier_connectivity(
+            _fourier_dataarray(data, np.fft.fftfreq(n_fft, 1 / 250)),
+            method="power",
+            frequency_bands=top_cell,
+            frequency_reduction="integral",
+        )
+        np.testing.assert_allclose(band_power.values, two_sided.values, rtol=1e-3)
+
+
+def test_a_nan_in_some_trials_leaves_the_nyquist_bin_recorded(data):
+    """An even length's Nyquist bin with NaN in one trial is still real in the
+    others, and recorded."""
+    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
+    one_sided[-1, 0] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = fourier_connectivity(one_sided, method="power")
+    assert result.attrs["nyquist_frequency"] == 125.0
 
 
 def test_a_result_without_provenance_still_takes_its_last_bin_as_nyquist(data):

@@ -1564,9 +1564,11 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   gave 6.34, for 9 samples), in the wrapper and in `frequency_band_reduce`
   applied to its result. The wrappers now record `nyquist_frequency` as the
   last bin when the coefficients show it to be the Nyquist bin (one-sided
-  coefficients that are real there, as a real signal's are; a two-sided FFT of
-  even length), and a result of theirs without that record has none. A result
-  that does not come from the wrappers is read as before.
+  coefficients on a grid starting at 0 Hz that are real there, to rounding on
+  that bin's own scale, as a real signal's are; a two-sided FFT of even
+  length), and the last bin of a result of theirs without that record is
+  integrated as any other. A result that does not come from the wrappers, or
+  whose attributes were dropped, is read as before.
 - *Unreleased:* Band integrals keep the Nyquist bin of a frequency coordinate
   that does not hold the Nyquist frequency exactly. The last bin is at
   `nyquist_frequency` by the rule that places a bin on a band's bound, so a
