@@ -861,9 +861,13 @@ window that never had the trial, leaving it out changes nothing). Pass it as
 `replicate_is_valid=` for a statistic of one bin, indexed as the replicates
 are: it has one entry per replicate and bin and length 1 on the measure's other
 axes, so for the band difference above, which drops the band axis, it is
-`result.replicate_is_valid[:, :, 0]`. Leave it out for a statistic that
-combines windows with different trials, such as a difference between two
-windows: every trial left out changes that statistic.
+`result.replicate_is_valid[:, :, 0]`. A statistic that combines windows with
+different trials, such as a difference between two windows, changes when a
+trial either window has is left out, so its mask is the elementwise OR of the
+windows' masks: `valid[:, 0] | valid[:, 1]` for windows 0 and 1 of
+`valid = result.replicate_is_valid`. Do not leave the mask out there: that
+also counts the trials neither window has (ones only a third window kept),
+which leave the statistic unchanged and make its interval too narrow.
 
 ## Select a frequency range
 

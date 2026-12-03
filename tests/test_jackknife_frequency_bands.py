@@ -2030,6 +2030,63 @@ def test_replicates_give_a_statistic_across_windows_with_different_trials():
     assert not np.isclose(three, standard_error, rtol=0.05).any()
 
 
+def test_a_statistic_of_two_windows_counts_the_trials_either_window_has():
+    """Three trials are in a third window only. Neither of the two windows a
+    difference is taken between has them, so leaving one out does not change
+    the difference: the replicates that count are those of the trials either
+    window has, the elementwise OR of the windows' masks, and the interval is
+    that of the data without the three trials. Counting every replicate
+    instead gives eight where five trials contribute, and a narrower
+    interval."""
+    rng = np.random.default_rng(2)
+    shape = (3, 8, 1, 16, 1)
+    coefficients = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    weights = np.ones(shape)
+    weights[:2, 5:] = 0.0  # trials 5, 6 and 7 are in window 2 only
+    weights[0, 0] = 0.0  # trial 0 is not in window 0
+
+    def difference(power):
+        return power[0] - power[1]
+
+    def jackknife(trials):
+        return quietly(
+            Connectivity(
+                coefficients[:, trials], observation_weights=weights[:, trials]
+            ).jackknife,
+            "power",
+            leave_out="trial",
+            keep_replicates=True,
+            one_sided=True,
+        )
+
+    result = jackknife(slice(None))
+    either_window = result.replicate_is_valid[:, 0] | result.replicate_is_valid[:, 1]
+    np.testing.assert_array_equal(either_window[:, 0, 0], [True] * 5 + [False] * 3)
+    replicates = np.stack([difference(r) for r in result.replicates])
+    of_either = jackknife_confidence_interval(
+        difference(result.estimate), replicates, replicate_is_valid=either_window
+    )
+
+    contributing = jackknife(slice(5))
+    expected = jackknife_confidence_interval(
+        difference(contributing.estimate),
+        np.stack([difference(r) for r in contributing.replicates]),
+    )
+    np.testing.assert_array_equal(of_either.n_observations, 5)
+    np.testing.assert_allclose(of_either.standard_error, expected.standard_error, rtol=1e-10)
+    for bound, expected_bound in zip(
+        of_either.confidence_interval, expected.confidence_interval, strict=True
+    ):
+        np.testing.assert_allclose(bound, expected_bound, rtol=1e-10)
+
+    of_all = jackknife_confidence_interval(difference(result.estimate), replicates)
+    assert of_all.n_observations == 8
+    width, expected_width = (
+        r.confidence_interval[1] - r.confidence_interval[0] for r in (of_all, expected)
+    )
+    assert (width < expected_width).all()
+
+
 def test_a_replicate_that_does_not_count_is_not_warned_about():
     """The log scale warns about non-positive values that reach the interval;
     one in a replicate that does not count does not reach it."""

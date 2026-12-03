@@ -119,10 +119,13 @@ class JackknifeResult:
         and from each replicate and pass both to
         :func:`jackknife_confidence_interval`. A statistic that combines bins
         with different units (a difference between two time windows that
-        artifacts took different trials from) changes when any of those units
-        is left out, so every replicate counts in it: pass no
-        ``replicate_is_valid``, or one that marks only the units none of its
-        bins has.
+        artifacts took different trials from) changes when a unit any of
+        those bins has is left out, so a replicate counts in it when it counts
+        in any of them: pass the elementwise OR of their entries of
+        ``replicate_is_valid``. Passing none counts every replicate, also
+        those of units none of the bins has (a trial only a third window
+        kept), which leave the statistic unchanged and make its interval too
+        narrow.
     frequency_bands : dict of str to (float, float), or None
         The bands of :meth:`Connectivity.jackknife`'s ``frequency_bands``, in
         the order of the estimate's band axis (``list(frequency_bands)`` names
