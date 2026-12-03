@@ -186,6 +186,21 @@ def _shared_provenance_attrs(
         # Band integration reads the Nyquist frequency, which a known sampling
         # rate determines even when the transform's record omits it.
         attrs.setdefault("nyquist_frequency", attrs["sampling_frequency"] / 2)
+    n_fft_samples = len(connectivity._frequencies)
+    if (
+        "nyquist_frequency" not in attrs
+        and not connectivity._is_one_sided
+        and n_fft_samples > 1
+    ):
+        # No rate is known, but two-sided coefficients give their FFT length,
+        # which places Nyquist on their grid: on the last non-negative bin for
+        # an even length, and half a bin above it for an odd one. One-sided
+        # coefficients give neither a length nor a rate, and their result
+        # records no Nyquist frequency (see ``_require_known_last_cell``).
+        top = float(connectivity.frequencies[-1])
+        attrs["nyquist_frequency"] = (
+            top if n_fft_samples % 2 == 0 else top * n_fft_samples / (n_fft_samples - 1)
+        )
     attrs.update(
         package="spectral_connectivity",
         package_version=_package_version(),

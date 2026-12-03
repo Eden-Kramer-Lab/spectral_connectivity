@@ -403,11 +403,26 @@ def frequency_band_reduce(
     ``frequency_bands``.
 
     The Nyquist frequency is each variable's ``nyquist_frequency`` provenance
-    attr (0.5 cycles/sample on normalized Fourier grids, half the sampling rate
-    wherever that is known) or the released ``mt_nyquist_frequency``
-    compatibility attr, and otherwise ``result``'s own. If none is recorded,
-    the last bin of a grid starting at 0 Hz is taken to be the Nyquist bin, so
-    reduce such a result before cropping it. Existing ``band``,
+    attr (half the sampling rate wherever that is known, 0.5 cycles/sample on
+    normalized Fourier grids, and otherwise what the length of two-sided
+    coefficients places it at) or the released ``mt_nyquist_frequency``
+    compatibility attr, and otherwise ``result``'s own. A result of this
+    package's 3.x wrappers that records none comes from one-sided
+    coefficients of no known sampling rate (given to
+    :func:`fourier_connectivity` in Hz, say). They do not record their FFT
+    length, so nothing says whether their last bin is the Nyquist bin, and
+    its cell holds twice the band power in one case that it holds in the
+    other: an ``"integral"`` band that takes any of that cell (above the
+    midpoint of the last two bins) raises ``ValueError``, in the wrappers and
+    here. Compute the result from the two-sided coefficients, or end the band
+    below that cell. The last bin meant is that of ``result`` as given: for
+    such a result already cropped or decimated, whose last bin may be an
+    interior bin of the grid as computed, pass ``frequency_range`` or
+    ``frequency_decimation`` together with the bands to the wrapper instead,
+    which knows the computed grid. For any other result without a record, the last
+    bin of a grid starting at 0 Hz is taken to be the Nyquist bin, so reduce
+    such a result before cropping it; a wrapper's result whose attributes an
+    xarray operation dropped is such a result. Existing ``band``,
     ``band_lower``, ``band_upper``, or ``valid_time_band`` coordinates are
     discarded, with a warning: band reduction defines its own.
     """
