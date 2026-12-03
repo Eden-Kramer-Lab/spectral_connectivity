@@ -3431,10 +3431,13 @@ class Connectivity:
             # The bands are valid here.
             grid = self.frequencies
             last_cell = float(grid[-2] + grid[-1]) / 2 if len(grid) > 1 else -np.inf
+            # A bound within rounding of the cell's edge takes none of the
+            # cell: the allowance that places a bin on a band's bound.
+            allowance = 1e-6 * float(grid[-1] - grid[-2]) if len(grid) > 1 else 0.0
             reaching = [
                 name
                 for name, (_, high) in zip(frequency_bands, reducer.bounds, strict=True)
-                if high > last_cell
+                if high > last_cell + allowance
             ]
             if reaching:
                 msg = (

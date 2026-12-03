@@ -2379,9 +2379,12 @@ def test_bands_of_delay_are_reduced_when_its_resolution_keeps_every_bin(
         connectivity.jackknife("delay", frequency_resolution=1.5, **request)
 
 
-def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
+def _real_signal_coefficients(n_samples, n_trials=6, seed=8, sampling_frequency=None):
     """Two-sided FFT coefficients of real noise and the same as one-sided
-    coefficients scaled to the same power, with their grids at 1 Hz spacing."""
+    coefficients scaled to the same power, with their grids at 1 Hz spacing
+    unless a ``sampling_frequency`` is given."""
+    if sampling_frequency is None:
+        sampling_frequency = n_samples
     rng = np.random.default_rng(seed)
     signals = rng.standard_normal((n_trials, n_samples))
     two_sided = np.fft.fft(signals, axis=-1)
@@ -2394,12 +2397,36 @@ def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
         return coefficients[np.newaxis, :, np.newaxis, :, np.newaxis]
 
     return (
-        Connectivity(shaped(two_sided), frequencies=np.fft.fftfreq(n_samples, 1 / n_samples)),
+        Connectivity(
+            shaped(two_sided), frequencies=np.fft.fftfreq(n_samples, 1 / sampling_frequency)
+        ),
         Connectivity(
             shaped(one_sided),
-            frequencies=np.fft.rfftfreq(n_samples, 1 / n_samples),
+            frequencies=np.fft.rfftfreq(n_samples, 1 / sampling_frequency),
             is_one_sided=True,
         ),
+    )
+
+
+def test_a_band_ending_on_the_last_cell_s_edge_to_rounding_is_integrated():
+    """The last cell starts at the midpoint of the last two bins. The same edge
+    written as the last bin less half a spacing can round one unit in the last
+    place above it (6 samples at 250 Hz); that band takes none of the cell
+    and is integrated, not refused."""
+    two_sided, one_sided = _real_signal_coefficients(6, sampling_frequency=250)
+    grid = one_sided.frequencies
+    edge = float(grid[-1]) - 250 / 6 / 2
+    assert edge > float(grid[-2] + grid[-1]) / 2
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {"below": (float(grid[1]), edge)},
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    np.testing.assert_allclose(
+        one_sided.jackknife("power", **kwargs).estimate,
+        two_sided.jackknife("power", **kwargs).estimate,
+        rtol=1e-12,
     )
 
 
