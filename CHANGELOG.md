@@ -194,8 +194,9 @@ The migration guide for code written against 2.x is
   True)` states it for coefficients passed directly, which are otherwise
   taken as tapers; reassigning `fourier_coefficients` resets it to `False`,
   with a warning if it was `True`). `delay` is reduced on the bins of its `frequency_range`, as in
-  the wrappers, and is refused with its `frequency_resolution`, which leaves
-  the bins between the ones it keeps NaN, so that every band would be NaN.
+  the wrappers, and is refused with a `frequency_resolution` wider than its
+  bin spacing, which leaves the bins between the ones it keeps NaN, so that
+  every band would be NaN.
   `transformation="circular"` makes the band mean circular for
   a measure the package does not know to be a phase. A band integral of
   one-sided coefficients, which do not record their FFT length, takes the last

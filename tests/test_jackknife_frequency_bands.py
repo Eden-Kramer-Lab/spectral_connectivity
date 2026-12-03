@@ -2271,6 +2271,41 @@ def test_bands_of_delay_with_frequency_resolution_are_refused(monkeypatch):
     assert "Omit frequency_resolution" in str(error.value)
 
 
+@pytest.mark.parametrize("frequency_resolution", [1.0, 0.25])
+def test_bands_of_delay_are_reduced_when_its_resolution_keeps_every_bin(
+    frequency_resolution,
+):
+    """A ``frequency_resolution`` no wider than the bin spacing (1 Hz here)
+    keeps every bin, so delay is what it is without it and its bands are
+    reduced; only a wider one, which leaves bins NaN, is refused."""
+    rng = np.random.default_rng(0)
+    leader = rng.standard_normal((503, 6))
+    signals = np.stack([leader[3:], leader[:-3]], axis=-1)
+    connectivity = Connectivity.from_transform(Multitaper(signals, sampling_frequency=500))
+    assert connectivity.frequencies[1] - connectivity.frequencies[0] == 1.0
+    request = {
+        "leave_out": "trial",
+        "frequency_bands": {"low": (10, 20), "high": (30, 40)},
+        "frequency_range": (5, 50),
+    }
+    np.testing.assert_array_equal(
+        connectivity.delay(frequency_range=(5, 50), frequency_resolution=frequency_resolution),
+        connectivity.delay(frequency_range=(5, 50)),
+    )
+    expected = quietly(connectivity.jackknife, "delay", **request)
+    result = quietly(
+        connectivity.jackknife, "delay", frequency_resolution=frequency_resolution, **request
+    )
+    assert np.isfinite(result.estimate).any()
+    np.testing.assert_array_equal(result.estimate, expected.estimate)
+    for bound, expected_bound in zip(
+        result.confidence_interval, expected.confidence_interval, strict=True
+    ):
+        np.testing.assert_array_equal(bound, expected_bound)
+    with pytest.raises(ValueError, match=r"frequency_resolution=1\.5 on bins 1\.0 apart"):
+        connectivity.jackknife("delay", frequency_resolution=1.5, **request)
+
+
 def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
     """Two-sided FFT coefficients of real noise and the same as one-sided
     coefficients scaled to the same power, with their grids at 1 Hz spacing."""

@@ -3375,9 +3375,14 @@ class Connectivity:
                 "the band power. Pass one_sided=True (or omit it)."
             )
             raise ValueError(msg)
-        if method == "delay":
-            _check_bands_of_delay(method_kwargs)
         frequencies = self.frequencies
+        frequency_resolution = method_kwargs.get("frequency_resolution")
+        # delay itself refuses a grid without two bins or a nonpositive
+        # resolution.
+        if method == "delay" and frequency_resolution is not None and len(frequencies) > 1:
+            frequency_spacing = float(frequencies[1] - frequencies[0])
+            if _get_independent_frequency_step(frequency_spacing, frequency_resolution) > 1:
+                _check_bands_of_delay(frequency_resolution, frequency_spacing)
         if _consumes_frequency_range(method):
             frequencies = frequencies[
                 _select_measure_frequencies(
@@ -3529,10 +3534,10 @@ class Connectivity:
             that are segments in time (:attr:`observations_are_time_segments`,
             recorded by ``Connectivity.from_transform(Welch(...))``, or passed
             to the constructor). ``delay`` is reduced on the bins of its
-            ``frequency_range``, as in the wrappers, and is refused with its
-            ``frequency_resolution``, which leaves the bins between the ones
-            it keeps NaN, so that every band would be NaN. ``None`` (the
-            default) keeps every frequency.
+            ``frequency_range``, as in the wrappers, and is refused with a
+            ``frequency_resolution`` wider than its bin spacing, which leaves
+            the bins between the ones it keeps NaN, so that every band would
+            be NaN. ``None`` (the default) keeps every frequency.
         frequency_reduction : {"mean", "integral"}, default="mean"
             How ``frequency_bands`` combine a band's bins, as in
             :func:`~spectral_connectivity.frequency_band_reduce`: the mean
@@ -3608,8 +3613,8 @@ class Connectivity:
             band request :func:`~spectral_connectivity.frequency_band_reduce`
             refuses, ``"integral"`` with ``one_sided=False``, a measure
             without a frequency axis (``phase_slope_index``, ``group_delay``),
-            ``delay`` with ``frequency_resolution``, and leaving out tapers of
-            the same samples (see Notes).
+            ``delay`` with a ``frequency_resolution`` wider than its bin
+            spacing, and leaving out tapers of the same samples (see Notes).
 
         Notes
         -----
