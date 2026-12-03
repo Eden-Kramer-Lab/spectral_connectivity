@@ -198,9 +198,10 @@ The migration guide for code written against 2.x is
   bin spacing, which leaves the bins between the ones it keeps NaN, so that
   every band would be NaN.
   `transformation="circular"` makes the band mean circular for
-  a measure the package does not know to be a phase. A band integral of
-  one-sided coefficients, which do not record their FFT length, takes the last
-  bin as the Nyquist bin only when its coefficients are real.
+  a measure the package does not know to be a phase. A band integral that
+  reaches the last bin's cell of one-sided coefficients passed directly is
+  refused: they do not record their FFT length, and that cell holds twice the
+  power for an even length (the Nyquist bin) that it holds for an odd one.
 - `Connectivity.jackknife(..., keep_replicates=True)` returns the
   leave-one-out replicates as `JackknifeResult.replicates`,
   `(n_replicates, *estimate.shape)`, untransformed, for an interval on any

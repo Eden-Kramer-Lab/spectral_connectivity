@@ -2405,35 +2405,150 @@ def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
 
 @pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
 def test_band_power_of_one_sided_coefficients_is_that_of_the_two_sided(n_samples):
-    """One-sided coefficients do not record their FFT length, and only an even
-    length has a Nyquist bin, whose cell the integral folds. The same data as
-    two-sided and as one-sided coefficients have the same band power up to the
-    last bin, for an odd length (the last bin is 4 Hz, Nyquist 4.5 Hz) and for
-    an even one (the last bin is Nyquist)."""
+    """The same data as two-sided and as one-sided coefficients have the same
+    band power in bands that end at or below the lower edge of the last bin's
+    cell, for an odd length (the last bin is 4 Hz, Nyquist 4.5 Hz) and for an
+    even one (the last bin is Nyquist)."""
     two_sided, one_sided = _real_signal_coefficients(n_samples)
     np.testing.assert_allclose(
         one_sided.power(one_sided=True), two_sided.power(one_sided=True), rtol=1e-12
     )
-    last = float(two_sided.frequencies[-1])
+    edge = float(two_sided.frequencies[-1]) - 0.5
     kwargs = {
         "leave_out": "trial",
-        "frequency_bands": {"top": (last - 0.5, last), "all": (0, last)},
+        "frequency_bands": {"low": (0, 2), "up to the last cell": (1.25, edge)},
         "frequency_reduction": "integral",
         "one_sided": True,
     }
     from_two_sided = two_sided.jackknife("power", **kwargs)
     from_one_sided = one_sided.jackknife("power", **kwargs)
+    assert np.all(from_two_sided.estimate > 0)
     np.testing.assert_allclose(from_one_sided.estimate, from_two_sided.estimate, rtol=1e-12)
     for got, want in zip(
         from_one_sided.confidence_interval, from_two_sided.confidence_interval, strict=True
     ):
         np.testing.assert_allclose(got, want, rtol=1e-10)
-    # The band up to the last bin holds half that bin's cell for an odd length
-    # and the whole folded cell of the Nyquist bin for an even one.
-    density = two_sided.power(one_sided=True)[0, -1, 0]
+
+
+def _impulse_coefficients(n_samples):
+    """As :func:`_real_signal_coefficients` for impulses at the first sample,
+    whose coefficients are real at every frequency."""
+    signals = np.zeros((5, n_samples))
+    signals[:, 0] = np.arange(1.0, 6.0)
+    one_sided = np.fft.rfft(signals, axis=-1)
+    last_interior = one_sided.shape[-1] - (1 if n_samples % 2 == 0 else 0)
+    one_sided[:, 1:last_interior] *= np.sqrt(2)
+    assert not one_sided.imag.any()
+
+    def shaped(coefficients):
+        return coefficients[np.newaxis, :, np.newaxis, :, np.newaxis]
+
+    return (
+        Connectivity(
+            shaped(np.fft.fft(signals, axis=-1)),
+            frequencies=np.fft.fftfreq(n_samples, 1 / n_samples),
+        ),
+        Connectivity(
+            shaped(one_sided),
+            frequencies=np.fft.rfftfreq(n_samples, 1 / n_samples),
+            is_one_sided=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
+@pytest.mark.parametrize(
+    "coefficients",
+    [_real_signal_coefficients, _impulse_coefficients],
+    ids=["noise", "impulses"],
+)
+@pytest.mark.parametrize(
+    "band", [(-0.5, 0.0), (-0.25, 0.0), (-0.5, 0.5)], ids=["half", "part", "whole"]
+)
+def test_band_power_in_the_last_cell_of_one_sided_coefficients_is_refused(
+    monkeypatch, n_samples, coefficients, band
+):
+    """One-sided coefficients do not record their FFT length, and only an even
+    length has a Nyquist bin, whose cell the integral folds: a band that
+    reaches the last bin's cell holds twice the power for an even length that
+    it holds for an odd one. Nothing in the coefficients says which. (The last
+    bin of a real signal is real at Nyquist, but that of nine-sample impulses
+    is real too, at 4 Hz below a Nyquist of 4.5 Hz.) The band is refused,
+    before power is computed; two-sided coefficients give their length, and
+    their band holds half the last bin's cell for an odd length and the whole
+    folded cell for an even one."""
+    two_sided, one_sided = coefficients(n_samples)
+    last = float(two_sided.frequencies[-1])
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {"low": (0, 2), "top": (last + band[0], last + band[1])},
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    if band == (-0.5, 0.0):
+        density = two_sided.power(one_sided=True)[0, -1, 0]
+        np.testing.assert_allclose(
+            two_sided.jackknife("power", **kwargs).estimate[0, 1, 0],
+            density * (0.5 if n_samples % 2 else 1.0),
+            rtol=1e-12,
+        )
+    _refuse_computing(monkeypatch, "power")
+    with pytest.raises(
+        ValueError,
+        match=rf"band 'top' of one-sided coefficients.*above {last - 0.5!r}.*two-sided",
+    ):
+        one_sided.jackknife("power", **kwargs)
+
+
+def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_series):
+    """``MorletWavelet`` is one-sided and records its sampling rate, so its
+    last frequency is known not to be the Nyquist bin and a band reaching it
+    is integrated, as the wrapper integrates it. The same coefficients passed
+    directly, or coefficients on another grid assigned afterwards, record no
+    rate, and the band is refused."""
+    frequencies = np.arange(10.0, 41.0, 2.0)
+    morlet = MorletWavelet(
+        time_series[:200, :, :1],
+        sampling_frequency=_SAMPLING_FREQUENCY,
+        frequencies=frequencies,
+    )
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {"top": (30, 40)},
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    connectivity = Connectivity.from_transform(morlet)
+    labeled = quietly(
+        connectivity_to_xarray,
+        morlet,
+        "power",
+        frequency_bands=kwargs["frequency_bands"],
+        frequency_reduction="integral",
+    )
+    result = quietly(connectivity.jackknife, "power", **kwargs)
+    np.testing.assert_array_equal(result.estimate, labeled.values)
+
+    refused = "band 'top' of one-sided coefficients"
+    direct = Connectivity(
+        to_host(morlet.fft()), frequencies=frequencies, time=morlet.time, is_one_sided=True
+    )
+    with pytest.raises(ValueError, match=refused):
+        direct.jackknife("power", **kwargs)
+    with pytest.warns(UserWarning, match="changed the FFT/time geometry"):
+        connectivity.fourier_coefficients = to_host(morlet.fft())[..., ::2, :]
+    with pytest.raises(ValueError, match=refused):
+        connectivity.jackknife("power", **{**kwargs, "frequency_bands": {"top": (0.4, 0.5)}})
+
+
+def test_band_means_of_one_sided_coefficients_reach_the_last_bin():
+    """Only an integral depends on the last bin's cell: a band mean of
+    one-sided coefficients includes the last bin as any other."""
+    two_sided, one_sided = _real_signal_coefficients(9)
+    kwargs = {"leave_out": "trial", "frequency_bands": {"top": (3, 4)}, "one_sided": True}
     np.testing.assert_allclose(
-        from_one_sided.estimate[0, 0, 0],
-        density * (0.5 if n_samples % 2 else 1.0),
+        one_sided.jackknife("power", **kwargs).estimate,
+        two_sided.jackknife("power", **kwargs).estimate,
         rtol=1e-12,
     )
 

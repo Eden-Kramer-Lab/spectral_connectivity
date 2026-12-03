@@ -1421,6 +1421,9 @@ class Connectivity:
         self._observations_are_time_segments = _validated_flag(
             "observations_are_time_segments", observations_are_time_segments
         )
+        # Known only from a transform that records its sampling rate (see
+        # _from_transform); coefficients passed directly state none.
+        self._nyquist_frequency: float | None = None
         # Fill documented defaults when coordinates are omitted: normalized
         # (sampling-frequency-1) FFT frequencies and integer time-window indices.
         # Otherwise coordinate-dependent methods (delay, group_delay,
@@ -1697,8 +1700,10 @@ class Connectivity:
                 stacklevel=stacklevel_outside_package(),
             )
             if frequencies_stale:
-                # A half bandwidth is in the units of the discarded coordinate.
+                # A half bandwidth is in the units of the discarded coordinate,
+                # and so is the Nyquist frequency.
                 self._half_bandwidth = None
+                self._nyquist_frequency = None
                 self._frequencies = (
                     xp.linspace(0.0, 0.5, n_fft_samples)
                     if getattr(self, "_is_one_sided", False)
@@ -2032,6 +2037,16 @@ class Connectivity:
         connectivity._half_bandwidth = half_bandwidth
         connectivity._time_bins_are_disjoint = time_bins_are_disjoint
         connectivity._observations_are_time_segments = observations_are_time_segments
+        # The Nyquist frequency this package's transforms record, as the
+        # wrappers read it for a labeled result's band integrals.
+        provenance_metadata = getattr(transform, "_provenance_metadata", None)
+        if provenance_metadata is not None:
+            recorded = provenance_metadata()
+            nyquist_frequency = recorded.get("nyquist_frequency")
+            if nyquist_frequency is None and recorded.get("sampling_frequency") is not None:
+                nyquist_frequency = recorded["sampling_frequency"] / 2
+            if nyquist_frequency is not None:
+                connectivity._nyquist_frequency = float(nyquist_frequency)
         return connectivity
 
     @contextlib.contextmanager
@@ -3391,40 +3406,53 @@ class Connectivity:
                     method_kwargs.get("frequencies_of_interest"),
                 ).mask
             ]
-        return _band_reducer(
+        is_integral = frequency_reduction == "integral"
+        # The Nyquist bin, whose cell an integral folds, is the last bin of an
+        # even FFT length. Two-sided coefficients give their length. One-sided
+        # coefficients do not, and nothing in them tells an even length's
+        # Nyquist bin from an odd length's last bin (a real signal's
+        # coefficients are real at Nyquist, but can be real anywhere): only a
+        # recorded Nyquist frequency says whether the last bin lies on it.
+        nyquist_frequency = None
+        if is_integral and self._is_one_sided:
+            nyquist_frequency = self._nyquist_frequency
+        elif is_integral and len(self._frequencies) % 2 == 0:
+            nyquist_frequency = float(self.frequencies[-1])
+        reducer = _band_reducer(
             frequencies,
             frequency_bands,
             frequency_reduction=frequency_reduction,
             measure=method,
             units=None if spec is None else spec.units,
-            # Only an integral uses it, and finding it reads the coefficients.
-            nyquist_frequency=(
-                float(self.frequencies[-1])
-                if frequency_reduction == "integral" and self._last_bin_is_nyquist()
-                else None
-            ),
+            nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-
-    def _last_bin_is_nyquist(self) -> bool:
-        """Whether the last non-negative frequency bin is the Nyquist bin.
-
-        Only an even FFT length has one. Two-sided coefficients give their
-        length; one-sided coefficients do not record it, so their last bin is
-        taken to be Nyquist when the grid starts at 0 and that bin's
-        coefficients are real to rounding, as a real signal's are at Nyquist
-        and, but for a bin without power, nowhere else above 0 Hz. (A last bin
-        without a finite coefficient also counts as real; its density is NaN,
-        so the answer changes no band value.)
-        """
-        n_fft_samples = len(self._frequencies)
-        if not self._is_one_sided:
-            return n_fft_samples % 2 == 0
-        return (
-            n_fft_samples >= 2
-            and float(self._frequencies[0]) == 0.0
-            and bool(self._real_to_rounding(np.array([n_fft_samples - 1], dtype=np.intp))[0])
-        )
+        if is_integral and self._is_one_sided and self._nyquist_frequency is None:
+            # The bands are valid here.
+            grid = self.frequencies
+            last_cell = float(grid[-2] + grid[-1]) / 2 if len(grid) > 1 else -np.inf
+            reaching = [
+                name
+                for name, (_, high) in zip(frequency_bands, reducer.bounds, strict=True)
+                if high > last_cell
+            ]
+            if reaching:
+                msg = (
+                    f"frequency_reduction='integral' cannot integrate "
+                    f"band{'s' if len(reaching) > 1 else ''} "
+                    f"{', '.join(repr(name) for name in reaching)} of one-sided "
+                    f"coefficients: the band reaches the cell of the last frequency "
+                    f"bin ({float(grid[-1])!r}), above {last_cell!r}. That bin is the "
+                    "Nyquist bin, whose cell the integral folds, for an even FFT "
+                    "length, and an ordinary bin for an odd one, so the cell holds "
+                    "twice the band power in one case that it holds in the other, "
+                    "and one-sided coefficients passed directly record neither "
+                    "their FFT length nor a sampling rate. Pass the two-sided "
+                    "coefficients (np.fft.fft, with frequencies from "
+                    f"np.fft.fftfreq), or end the band at or below {last_cell!r}."
+                )
+                raise ValueError(msg)
+        return reducer
 
     def _frequency_axis(self, method: str, ndim: int) -> int | None:
         """The frequency axis of ``method``'s ``ndim``-dimensional result.
@@ -3545,10 +3573,13 @@ class Connectivity:
             ``coherence_phase``), or for ``power`` only, its integral over the
             band (band power). Ignored without ``frequency_bands``. The
             integral folds the cell of the Nyquist bin, which only an even
-            FFT length has. One-sided coefficients (``is_one_sided=True``) do
-            not record their FFT length, so their last bin is taken to be
-            Nyquist when the grid starts at 0 and that bin's coefficients are
-            real, as a real signal's are at Nyquist.
+            FFT length has. One-sided coefficients passed directly
+            (``is_one_sided=True``) do not record their FFT length, so a band
+            that reaches their last bin's cell (above the midpoint of the
+            last two bins) is refused: pass the two-sided coefficients, or
+            end the band there. (A one-sided transform of this package, such
+            as ``MorletWavelet``, records its sampling rate, which says
+            whether the last bin is the Nyquist bin.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
@@ -3615,7 +3646,9 @@ class Connectivity:
             refuses, ``"integral"`` with ``one_sided=False``, a measure
             without a frequency axis (``phase_slope_index``, ``group_delay``),
             ``delay`` with a ``frequency_resolution`` wider than its bin
-            spacing, and leaving out tapers of the same samples (see Notes).
+            spacing, an ``"integral"`` band that reaches the last bin's cell
+            of one-sided coefficients passed directly, and leaving out tapers
+            of the same samples (see Notes).
 
         Notes
         -----
