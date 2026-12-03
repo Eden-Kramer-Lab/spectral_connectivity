@@ -108,7 +108,15 @@ class JackknifeResult:
         nothing, so the replicate is the estimate there, and
         ``replicate_is_valid`` marks it as not counting. Passing ``estimate``,
         ``replicates`` and ``replicate_is_valid`` back to
-        :func:`jackknife_confidence_interval` reproduces the interval. The
+        :func:`jackknife_confidence_interval`, with the result's
+        ``transformation`` and ``interval_center``, reproduces the interval
+        except where :meth:`Connectivity.jackknife` moved a bound into the
+        measure's range, which the function, given no measure, does not: with
+        ``interval_center="bias_corrected"`` the bounds are clipped to the
+        measure's value range (a Granger interval below 0 becomes ``[0, 0]``),
+        and with ``transformation="fisher"`` those of ``phase_locking_value``
+        and ``imaginary_coherence`` are raised to 0. Clip the function's
+        bounds the same way (``np.clip``) to match. The
         array is the one the interval was computed from, ``n_replicates``
         times the memory of ``estimate``. From
         :func:`jackknife_confidence_interval`, ``leave_one_out`` itself (not a
@@ -119,10 +127,13 @@ class JackknifeResult:
         and from each replicate and pass both to
         :func:`jackknife_confidence_interval`. A statistic that combines bins
         with different units (a difference between two time windows that
-        artifacts took different trials from) changes when any of those units
-        is left out, so every replicate counts in it: pass no
-        ``replicate_is_valid``, or one that marks only the units none of its
-        bins has.
+        artifacts took different trials from) changes when a unit any of
+        those bins has is left out, so a replicate counts in it when it counts
+        in any of them: pass the elementwise OR of their entries of
+        ``replicate_is_valid``. Passing none counts every replicate, also
+        those of units none of the bins has (a trial only a third window
+        kept), which leave the statistic unchanged and make its interval too
+        narrow.
     frequency_bands : dict of str to (float, float), or None
         The bands of :meth:`Connectivity.jackknife`'s ``frequency_bands``, in
         the order of the estimate's band axis (``list(frequency_bands)`` names
@@ -752,6 +763,15 @@ def _jackknife_interval(
         replicate_mean = np.mean(transformed_replicates, axis=0)
         squared_deviations = np.sum((transformed_replicates - replicate_mean) ** 2, axis=0)
     else:
+        # One entry per replicate on the first axis, so that the counts below
+        # are of replicates: a mask without that axis, or of length 1 along
+        # it, marks elements, the same for every replicate.
+        replicate_is_valid = np.broadcast_to(
+            replicate_is_valid,
+            np.broadcast_shapes(
+                replicate_is_valid.shape, (n_replicates,) + (1,) * (replicates.ndim - 1)
+            ),
+        )
         n_valid = np.sum(replicate_is_valid, axis=0)
         threshold = min(_MIN_JACKKNIFE_REPLICATES, n_replicates)
         too_few = n_valid < threshold

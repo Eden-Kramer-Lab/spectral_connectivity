@@ -171,7 +171,8 @@ Prefer the wrapper's labeled results so you never index these by hand.
   `statistics.jackknife_confidence_interval`. Leaving out trials needs at
   least 3. `JackknifeResult.leave_out_unit` says what the replicates left out
   (`"trial"`, `"taper"` or `"segment"`), and where artifacts drop a trial from
-  some bins, `replicate_is_valid` marks the replicates that count in each bin.
+  some bins, `replicate_is_valid` marks the replicates that count in each bin
+  (for a statistic of several bins, pass the elementwise OR of their masks).
 
   ```python
   >>> from spectral_connectivity import Connectivity, Multitaper

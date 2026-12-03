@@ -1421,6 +1421,9 @@ class Connectivity:
         self._observations_are_time_segments = _validated_flag(
             "observations_are_time_segments", observations_are_time_segments
         )
+        # Known only from a transform that records its sampling rate (see
+        # _from_transform); coefficients passed directly state none.
+        self._nyquist_frequency: float | None = None
         # Fill documented defaults when coordinates are omitted: normalized
         # (sampling-frequency-1) FFT frequencies and integer time-window indices.
         # Otherwise coordinate-dependent methods (delay, group_delay,
@@ -1697,8 +1700,10 @@ class Connectivity:
                 stacklevel=stacklevel_outside_package(),
             )
             if frequencies_stale:
-                # A half bandwidth is in the units of the discarded coordinate.
+                # A half bandwidth is in the units of the discarded coordinate,
+                # and so is the Nyquist frequency.
                 self._half_bandwidth = None
+                self._nyquist_frequency = None
                 self._frequencies = (
                     xp.linspace(0.0, 0.5, n_fft_samples)
                     if getattr(self, "_is_one_sided", False)
@@ -2032,6 +2037,16 @@ class Connectivity:
         connectivity._half_bandwidth = half_bandwidth
         connectivity._time_bins_are_disjoint = time_bins_are_disjoint
         connectivity._observations_are_time_segments = observations_are_time_segments
+        # The Nyquist frequency this package's transforms record, as the
+        # wrappers read it for a labeled result's band integrals.
+        provenance_metadata = getattr(transform, "_provenance_metadata", None)
+        if provenance_metadata is not None:
+            recorded = provenance_metadata()
+            nyquist_frequency = recorded.get("nyquist_frequency")
+            if nyquist_frequency is None and recorded.get("sampling_frequency") is not None:
+                nyquist_frequency = recorded["sampling_frequency"] / 2
+            if nyquist_frequency is not None:
+                connectivity._nyquist_frequency = float(nyquist_frequency)
         return connectivity
 
     @contextlib.contextmanager
@@ -3375,9 +3390,14 @@ class Connectivity:
                 "the band power. Pass one_sided=True (or omit it)."
             )
             raise ValueError(msg)
-        if method == "delay":
-            _check_bands_of_delay(method_kwargs)
         frequencies = self.frequencies
+        frequency_resolution = method_kwargs.get("frequency_resolution")
+        # delay itself refuses a grid without two bins or a nonpositive
+        # resolution.
+        if method == "delay" and frequency_resolution is not None and len(frequencies) > 1:
+            frequency_spacing = float(frequencies[1] - frequencies[0])
+            if _get_independent_frequency_step(frequency_spacing, frequency_resolution) > 1:
+                _check_bands_of_delay(frequency_resolution, frequency_spacing)
         if _consumes_frequency_range(method):
             frequencies = frequencies[
                 _select_measure_frequencies(
@@ -3386,44 +3406,53 @@ class Connectivity:
                     method_kwargs.get("frequencies_of_interest"),
                 ).mask
             ]
-        return _band_reducer(
+        is_integral = frequency_reduction == "integral"
+        # The Nyquist bin, whose cell an integral folds, is the last bin of an
+        # even FFT length. Two-sided coefficients give their length. One-sided
+        # coefficients do not, and nothing in them tells an even length's
+        # Nyquist bin from an odd length's last bin (a real signal's
+        # coefficients are real at Nyquist, but can be real anywhere): only a
+        # recorded Nyquist frequency says whether the last bin lies on it.
+        nyquist_frequency = None
+        if is_integral and self._is_one_sided:
+            nyquist_frequency = self._nyquist_frequency
+        elif is_integral and len(self._frequencies) % 2 == 0:
+            nyquist_frequency = float(self.frequencies[-1])
+        reducer = _band_reducer(
             frequencies,
             frequency_bands,
             frequency_reduction=frequency_reduction,
             measure=method,
             units=None if spec is None else spec.units,
-            # Only an integral uses it, and finding it reads the coefficients.
-            nyquist_frequency=(
-                float(self.frequencies[-1])
-                if frequency_reduction == "integral" and self._last_bin_is_nyquist()
-                else None
-            ),
+            nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-
-    def _last_bin_is_nyquist(self) -> bool:
-        """Whether the last non-negative frequency bin is the Nyquist bin.
-
-        Only an even FFT length has one. Two-sided coefficients give their
-        length; one-sided coefficients do not record it, so their last bin is
-        taken to be Nyquist when the grid starts at 0 and that bin's
-        coefficients are real, as a real signal's are at Nyquist and nowhere
-        else above 0 Hz. Real is to rounding on the scale of the bin's own
-        largest coefficient, not of the largest bin: the last bin of a steep
-        spectrum is far below that and still complex. A bin without a finite,
-        nonzero coefficient shows nothing either way and is not taken to be
-        Nyquist; its density is NaN or 0, so no band value depends on it.
-        """
-        n_fft_samples = len(self._frequencies)
-        if not self._is_one_sided:
-            return n_fft_samples % 2 == 0
-        if n_fft_samples < 2 or float(self._frequencies[0]) != 0.0:
-            return False
-        last_bin = self._fourier_coefficients[..., -1, :]
-        last_bin = xp.where(xp.isfinite(last_bin), last_bin, 0.0)
-        scale = float(xp.max(xp.abs(last_bin)))
-        tolerance = float(np.sqrt(np.finfo(last_bin.real.dtype).eps)) * scale
-        return scale > 0 and bool(xp.all(xp.abs(last_bin.imag) <= tolerance))
+        if is_integral and self._is_one_sided and self._nyquist_frequency is None:
+            # The bands are valid here.
+            grid = self.frequencies
+            last_cell = float(grid[-2] + grid[-1]) / 2 if len(grid) > 1 else -np.inf
+            reaching = [
+                name
+                for name, (_, high) in zip(frequency_bands, reducer.bounds, strict=True)
+                if high > last_cell
+            ]
+            if reaching:
+                msg = (
+                    f"frequency_reduction='integral' cannot integrate "
+                    f"band{'s' if len(reaching) > 1 else ''} "
+                    f"{', '.join(repr(name) for name in reaching)} of one-sided "
+                    f"coefficients: the band reaches the cell of the last frequency "
+                    f"bin ({float(grid[-1])!r}), above {last_cell!r}. That bin is the "
+                    "Nyquist bin, whose cell the integral folds, for an even FFT "
+                    "length, and an ordinary bin for an odd one, so the cell holds "
+                    "twice the band power in one case that it holds in the other, "
+                    "and one-sided coefficients passed directly record neither "
+                    "their FFT length nor a sampling rate. Pass the two-sided "
+                    "coefficients (np.fft.fft, with frequencies from "
+                    f"np.fft.fftfreq), or end the band at or below {last_cell!r}."
+                )
+                raise ValueError(msg)
+        return reducer
 
     def _frequency_axis(self, method: str, ndim: int) -> int | None:
         """The frequency axis of ``method``'s ``ndim``-dimensional result.
@@ -3533,10 +3562,10 @@ class Connectivity:
             that are segments in time (:attr:`observations_are_time_segments`,
             recorded by ``Connectivity.from_transform(Welch(...))``, or passed
             to the constructor). ``delay`` is reduced on the bins of its
-            ``frequency_range``, as in the wrappers, and is refused with its
-            ``frequency_resolution``, which leaves the bins between the ones
-            it keeps NaN, so that every band would be NaN. ``None`` (the
-            default) keeps every frequency.
+            ``frequency_range``, as in the wrappers, and is refused with a
+            ``frequency_resolution`` wider than its bin spacing, which leaves
+            the bins between the ones it keeps NaN, so that every band would
+            be NaN. ``None`` (the default) keeps every frequency.
         frequency_reduction : {"mean", "integral"}, default="mean"
             How ``frequency_bands`` combine a band's bins, as in
             :func:`~spectral_connectivity.frequency_band_reduce`: the mean
@@ -3544,10 +3573,13 @@ class Connectivity:
             ``coherence_phase``), or for ``power`` only, its integral over the
             band (band power). Ignored without ``frequency_bands``. The
             integral folds the cell of the Nyquist bin, which only an even
-            FFT length has. One-sided coefficients (``is_one_sided=True``) do
-            not record their FFT length, so their last bin is taken to be
-            Nyquist when the grid starts at 0 and that bin's coefficients are
-            real, as a real signal's are at Nyquist.
+            FFT length has. One-sided coefficients passed directly
+            (``is_one_sided=True``) do not record their FFT length, so a band
+            that reaches their last bin's cell (above the midpoint of the
+            last two bins) is refused: pass the two-sided coefficients, or
+            end the band there. (A one-sided transform of this package, such
+            as ``MorletWavelet``, records its sampling rate, which says
+            whether the last bin is the Nyquist bin.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
@@ -3563,7 +3595,8 @@ class Connectivity:
             for band statistics (band means and integrals) of biased measures,
             not for per-frequency intervals or band maxima; see Notes. Its
             bounds are clipped into the measure's value range (e.g. ``[0,
-            inf)`` for spectral Granger).
+            inf)`` for spectral Granger), with a ``UserWarning`` when an
+            interval lay wholly outside it and collapsed onto the boundary.
         **method_kwargs
             Keyword arguments forwarded to ``method`` on every replicate.
 
@@ -3612,8 +3645,10 @@ class Connectivity:
             band request :func:`~spectral_connectivity.frequency_band_reduce`
             refuses, ``"integral"`` with ``one_sided=False``, a measure
             without a frequency axis (``phase_slope_index``, ``group_delay``),
-            ``delay`` with ``frequency_resolution``, and leaving out tapers of
-            the same samples (see Notes).
+            ``delay`` with a ``frequency_resolution`` wider than its bin
+            spacing, an ``"integral"`` band that reaches the last bin's cell
+            of one-sided coefficients passed directly, and leaving out tapers
+            of the same samples (see Notes).
 
         Notes
         -----
@@ -3738,7 +3773,8 @@ class Connectivity:
         into the measure's value range: a bias-corrected interval collapsed
         at a boundary (``[0, 0]`` for spectral Granger, say) means the
         bias-corrected estimate lies at or beyond it, where the interval says
-        nothing; use the default center there, or a significance test
+        nothing, and a ``UserWarning`` counts the intervals that lay wholly
+        outside the range; use the default center there, or a significance test
         (:func:`~spectral_connectivity.statistics.coherence_significance_pvalue`,
         :meth:`surrogate_test`).
 
@@ -4008,11 +4044,14 @@ class Connectivity:
             # put the whole interval below 0, so the upper bound is clamped too
             # (the estimate's interval always has a nonnegative upper bound).
             lower, upper = result.confidence_interval
+            n_collapsed = int(np.count_nonzero(upper < 0.0))
             result = replace(
                 result,
                 bias_corrected=np.maximum(result.bias_corrected, 0.0),
                 confidence_interval=(np.maximum(lower, 0.0), np.maximum(upper, 0.0)),
             )
+        else:
+            n_collapsed = 0
         if interval_center == "bias_corrected":
             # The registry imports this module, so it is imported here.
             from spectral_connectivity._measure_registry import _MEASURE_SPECS
@@ -4022,12 +4061,24 @@ class Connectivity:
                 # A bias-corrected center can lie beyond the measure's range
                 # (a nonnegative Granger value below 0): keep the bounds in it.
                 low, high = spec.value_range
+                lower, upper = result.confidence_interval
+                n_collapsed += int(np.count_nonzero((upper < low) | (lower > high)))
                 result = replace(
                     result,
-                    confidence_interval=tuple(
-                        np.clip(bound, low, high) for bound in result.confidence_interval
-                    ),
+                    confidence_interval=(np.clip(lower, low, high), np.clip(upper, low, high)),
                 )
+        if n_collapsed:
+            warnings.warn(
+                f"jackknife: {n_collapsed} of {result.estimate.size} bias-corrected "
+                f"intervals of {method} lie wholly outside the measure's range and "
+                "were clipped to a single point on its boundary ([0, 0], say): the "
+                "bias-corrected estimate is beyond the range there, and the interval "
+                "says nothing about the size of the measure. Use the default "
+                "interval_center='estimate' there, or a significance test "
+                "(statistics.coherence_significance_pvalue, surrogate_test).",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
         return replace(
             result,
             replicates=leave_one_out if keep_replicates else None,

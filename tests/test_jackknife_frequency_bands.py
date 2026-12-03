@@ -1630,13 +1630,17 @@ def test_a_bias_corrected_interval_stays_in_the_measures_range():
             time_halfbandwidth_product=3,
         )
     )
-    result = connectivity.jackknife(
-        "pairwise_spectral_granger_prediction",
-        leave_out="trial",
-        frequency_bands={"low": (0.05, 0.15), "mid": (0.2, 0.3)},
-        interval_center="bias_corrected",
-        keep_replicates=True,
-    )
+    request = {
+        "leave_out": "trial",
+        "frequency_bands": {"low": (0.05, 0.15), "mid": (0.2, 0.3)},
+        "keep_replicates": True,
+    }
+    with pytest.warns(UserWarning, match="lie wholly outside") as caught:
+        result = connectivity.jackknife(
+            "pairwise_spectral_granger_prediction",
+            interval_center="bias_corrected",
+            **request,
+        )
     lower, upper = result.confidence_interval
     off_diagonal = ~np.eye(2, dtype=bool)
     assert np.all(lower[..., off_diagonal] >= 0)
@@ -1649,6 +1653,18 @@ def test_a_bias_corrected_interval_stays_in_the_measures_range():
         interval_center="bias_corrected",
     )
     assert unclipped.confidence_interval[1][0, 0, 0, 1] < 0
+    # The warning counts the intervals that collapsed and says what to use.
+    n_collapsed = int(np.count_nonzero(unclipped.confidence_interval[1] < 0))
+    (collapsed,) = [w for w in caught if "lie wholly outside" in str(w.message)]
+    message = str(collapsed.message)
+    assert n_collapsed >= 1
+    assert f"{n_collapsed} of {lower.size} bias-corrected intervals" in message
+    assert "interval_center='estimate'" in message
+    assert collapsed.filename == __file__
+    # The default center's interval contains the estimate: nothing collapses.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*lie wholly outside")
+        connectivity.jackknife("pairwise_spectral_granger_prediction", **request)
     np.testing.assert_array_equal(
         np.clip(unclipped.confidence_interval[0], 0, np.inf)[..., off_diagonal],
         lower[..., off_diagonal],
@@ -2030,6 +2046,63 @@ def test_replicates_give_a_statistic_across_windows_with_different_trials():
     assert not np.isclose(three, standard_error, rtol=0.05).any()
 
 
+def test_a_statistic_of_two_windows_counts_the_trials_either_window_has():
+    """Three trials are in a third window only. Neither of the two windows a
+    difference is taken between has them, so leaving one out does not change
+    the difference: the replicates that count are those of the trials either
+    window has, the elementwise OR of the windows' masks, and the interval is
+    that of the data without the three trials. Counting every replicate
+    instead gives eight where five trials contribute, and a narrower
+    interval."""
+    rng = np.random.default_rng(2)
+    shape = (3, 8, 1, 16, 1)
+    coefficients = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    weights = np.ones(shape)
+    weights[:2, 5:] = 0.0  # trials 5, 6 and 7 are in window 2 only
+    weights[0, 0] = 0.0  # trial 0 is not in window 0
+
+    def difference(power):
+        return power[0] - power[1]
+
+    def jackknife(trials):
+        return quietly(
+            Connectivity(
+                coefficients[:, trials], observation_weights=weights[:, trials]
+            ).jackknife,
+            "power",
+            leave_out="trial",
+            keep_replicates=True,
+            one_sided=True,
+        )
+
+    result = jackknife(slice(None))
+    either_window = result.replicate_is_valid[:, 0] | result.replicate_is_valid[:, 1]
+    np.testing.assert_array_equal(either_window[:, 0, 0], [True] * 5 + [False] * 3)
+    replicates = np.stack([difference(r) for r in result.replicates])
+    of_either = jackknife_confidence_interval(
+        difference(result.estimate), replicates, replicate_is_valid=either_window
+    )
+
+    contributing = jackknife(slice(5))
+    expected = jackknife_confidence_interval(
+        difference(contributing.estimate),
+        np.stack([difference(r) for r in contributing.replicates]),
+    )
+    np.testing.assert_array_equal(of_either.n_observations, 5)
+    np.testing.assert_allclose(of_either.standard_error, expected.standard_error, rtol=1e-10)
+    for bound, expected_bound in zip(
+        of_either.confidence_interval, expected.confidence_interval, strict=True
+    ):
+        np.testing.assert_allclose(bound, expected_bound, rtol=1e-10)
+
+    of_all = jackknife_confidence_interval(difference(result.estimate), replicates)
+    assert of_all.n_observations == 8
+    width, expected_width = (
+        r.confidence_interval[1] - r.confidence_interval[0] for r in (of_all, expected)
+    )
+    assert (width < expected_width).all()
+
+
 def test_a_replicate_that_does_not_count_is_not_warned_about():
     """The log scale warns about non-positive values that reach the interval;
     one in a replicate that does not count does not reach it."""
@@ -2079,6 +2152,29 @@ def test_replicate_is_valid_broadcasts_against_the_replicates():
         result.standard_error[1],
         jackknife_confidence_interval(estimate[1], replicates[1:, 1]).standard_error,
     )
+
+
+@pytest.mark.parametrize("shape", [(4,), (1, 4), (5, 4)], ids=str)
+def test_a_mask_shared_by_the_replicates_counts_each_of_them(shape):
+    """A mask without the replicate axis, or of length 1 along it, marks
+    elements, the same for every replicate: an element it marks has all five
+    replicates and one it does not has none, as when the mask is written out
+    in full."""
+    rng = np.random.default_rng(11)
+    replicates = rng.standard_normal((5, 4)) + 3.0
+    estimate = replicates.mean(axis=0)
+    marked = np.array([True, True, True, False])
+    result = jackknife_confidence_interval(
+        estimate, replicates, replicate_is_valid=np.broadcast_to(marked, shape)
+    )
+    unmasked = jackknife_confidence_interval(estimate[:3], replicates[:, :3])
+    np.testing.assert_array_equal(result.n_observations, [5, 5, 5, 0])
+    np.testing.assert_allclose(result.standard_error[:3], unmasked.standard_error, rtol=1e-12)
+    for bound, expected in zip(
+        result.confidence_interval, unmasked.confidence_interval, strict=True
+    ):
+        np.testing.assert_allclose(bound[:3], expected, rtol=1e-12)
+        assert np.isnan(bound[3])
 
 
 def test_the_result_records_the_unit_each_replicate_left_out(time_series):
@@ -2248,6 +2344,41 @@ def test_bands_of_delay_with_frequency_resolution_are_refused(monkeypatch):
     assert "Omit frequency_resolution" in str(error.value)
 
 
+@pytest.mark.parametrize("frequency_resolution", [1.0, 0.25])
+def test_bands_of_delay_are_reduced_when_its_resolution_keeps_every_bin(
+    frequency_resolution,
+):
+    """A ``frequency_resolution`` no wider than the bin spacing (1 Hz here)
+    keeps every bin, so delay is what it is without it and its bands are
+    reduced; only a wider one, which leaves bins NaN, is refused."""
+    rng = np.random.default_rng(0)
+    leader = rng.standard_normal((503, 6))
+    signals = np.stack([leader[3:], leader[:-3]], axis=-1)
+    connectivity = Connectivity.from_transform(Multitaper(signals, sampling_frequency=500))
+    assert connectivity.frequencies[1] - connectivity.frequencies[0] == 1.0
+    request = {
+        "leave_out": "trial",
+        "frequency_bands": {"low": (10, 20), "high": (30, 40)},
+        "frequency_range": (5, 50),
+    }
+    np.testing.assert_array_equal(
+        connectivity.delay(frequency_range=(5, 50), frequency_resolution=frequency_resolution),
+        connectivity.delay(frequency_range=(5, 50)),
+    )
+    expected = quietly(connectivity.jackknife, "delay", **request)
+    result = quietly(
+        connectivity.jackknife, "delay", frequency_resolution=frequency_resolution, **request
+    )
+    assert np.isfinite(result.estimate).any()
+    np.testing.assert_array_equal(result.estimate, expected.estimate)
+    for bound, expected_bound in zip(
+        result.confidence_interval, expected.confidence_interval, strict=True
+    ):
+        np.testing.assert_array_equal(bound, expected_bound)
+    with pytest.raises(ValueError, match=r"frequency_resolution=1\.5 on bins 1\.0 apart"):
+        connectivity.jackknife("delay", frequency_resolution=1.5, **request)
+
+
 def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
     """Two-sided FFT coefficients of real noise and the same as one-sided
     coefficients scaled to the same power, with their grids at 1 Hz spacing."""
@@ -2274,35 +2405,150 @@ def _real_signal_coefficients(n_samples, n_trials=6, seed=8):
 
 @pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
 def test_band_power_of_one_sided_coefficients_is_that_of_the_two_sided(n_samples):
-    """One-sided coefficients do not record their FFT length, and only an even
-    length has a Nyquist bin, whose cell the integral folds. The same data as
-    two-sided and as one-sided coefficients have the same band power up to the
-    last bin, for an odd length (the last bin is 4 Hz, Nyquist 4.5 Hz) and for
-    an even one (the last bin is Nyquist)."""
+    """The same data as two-sided and as one-sided coefficients have the same
+    band power in bands that end at or below the lower edge of the last bin's
+    cell, for an odd length (the last bin is 4 Hz, Nyquist 4.5 Hz) and for an
+    even one (the last bin is Nyquist)."""
     two_sided, one_sided = _real_signal_coefficients(n_samples)
     np.testing.assert_allclose(
         one_sided.power(one_sided=True), two_sided.power(one_sided=True), rtol=1e-12
     )
-    last = float(two_sided.frequencies[-1])
+    edge = float(two_sided.frequencies[-1]) - 0.5
     kwargs = {
         "leave_out": "trial",
-        "frequency_bands": {"top": (last - 0.5, last), "all": (0, last)},
+        "frequency_bands": {"low": (0, 2), "up to the last cell": (1.25, edge)},
         "frequency_reduction": "integral",
         "one_sided": True,
     }
     from_two_sided = two_sided.jackknife("power", **kwargs)
     from_one_sided = one_sided.jackknife("power", **kwargs)
+    assert np.all(from_two_sided.estimate > 0)
     np.testing.assert_allclose(from_one_sided.estimate, from_two_sided.estimate, rtol=1e-12)
     for got, want in zip(
         from_one_sided.confidence_interval, from_two_sided.confidence_interval, strict=True
     ):
         np.testing.assert_allclose(got, want, rtol=1e-10)
-    # The band up to the last bin holds half that bin's cell for an odd length
-    # and the whole folded cell of the Nyquist bin for an even one.
-    density = two_sided.power(one_sided=True)[0, -1, 0]
+
+
+def _impulse_coefficients(n_samples):
+    """As :func:`_real_signal_coefficients` for impulses at the first sample,
+    whose coefficients are real at every frequency."""
+    signals = np.zeros((5, n_samples))
+    signals[:, 0] = np.arange(1.0, 6.0)
+    one_sided = np.fft.rfft(signals, axis=-1)
+    last_interior = one_sided.shape[-1] - (1 if n_samples % 2 == 0 else 0)
+    one_sided[:, 1:last_interior] *= np.sqrt(2)
+    assert not one_sided.imag.any()
+
+    def shaped(coefficients):
+        return coefficients[np.newaxis, :, np.newaxis, :, np.newaxis]
+
+    return (
+        Connectivity(
+            shaped(np.fft.fft(signals, axis=-1)),
+            frequencies=np.fft.fftfreq(n_samples, 1 / n_samples),
+        ),
+        Connectivity(
+            shaped(one_sided),
+            frequencies=np.fft.rfftfreq(n_samples, 1 / n_samples),
+            is_one_sided=True,
+        ),
+    )
+
+
+@pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
+@pytest.mark.parametrize(
+    "coefficients",
+    [_real_signal_coefficients, _impulse_coefficients],
+    ids=["noise", "impulses"],
+)
+@pytest.mark.parametrize(
+    "band", [(-0.5, 0.0), (-0.25, 0.0), (-0.5, 0.5)], ids=["half", "part", "whole"]
+)
+def test_band_power_in_the_last_cell_of_one_sided_coefficients_is_refused(
+    monkeypatch, n_samples, coefficients, band
+):
+    """One-sided coefficients do not record their FFT length, and only an even
+    length has a Nyquist bin, whose cell the integral folds: a band that
+    reaches the last bin's cell holds twice the power for an even length that
+    it holds for an odd one. Nothing in the coefficients says which. (The last
+    bin of a real signal is real at Nyquist, but that of nine-sample impulses
+    is real too, at 4 Hz below a Nyquist of 4.5 Hz.) The band is refused,
+    before power is computed; two-sided coefficients give their length, and
+    their band holds half the last bin's cell for an odd length and the whole
+    folded cell for an even one."""
+    two_sided, one_sided = coefficients(n_samples)
+    last = float(two_sided.frequencies[-1])
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {"low": (0, 2), "top": (last + band[0], last + band[1])},
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    if band == (-0.5, 0.0):
+        density = two_sided.power(one_sided=True)[0, -1, 0]
+        np.testing.assert_allclose(
+            two_sided.jackknife("power", **kwargs).estimate[0, 1, 0],
+            density * (0.5 if n_samples % 2 else 1.0),
+            rtol=1e-12,
+        )
+    _refuse_computing(monkeypatch, "power")
+    with pytest.raises(
+        ValueError,
+        match=rf"band 'top' of one-sided coefficients.*above {last - 0.5!r}.*two-sided",
+    ):
+        one_sided.jackknife("power", **kwargs)
+
+
+def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_series):
+    """``MorletWavelet`` is one-sided and records its sampling rate, so its
+    last frequency is known not to be the Nyquist bin and a band reaching it
+    is integrated, as the wrapper integrates it. The same coefficients passed
+    directly, or coefficients on another grid assigned afterwards, record no
+    rate, and the band is refused."""
+    frequencies = np.arange(10.0, 41.0, 2.0)
+    morlet = MorletWavelet(
+        time_series[:200, :, :1],
+        sampling_frequency=_SAMPLING_FREQUENCY,
+        frequencies=frequencies,
+    )
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {"top": (30, 40)},
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    connectivity = Connectivity.from_transform(morlet)
+    labeled = quietly(
+        connectivity_to_xarray,
+        morlet,
+        "power",
+        frequency_bands=kwargs["frequency_bands"],
+        frequency_reduction="integral",
+    )
+    result = quietly(connectivity.jackknife, "power", **kwargs)
+    np.testing.assert_array_equal(result.estimate, labeled.values)
+
+    refused = "band 'top' of one-sided coefficients"
+    direct = Connectivity(
+        to_host(morlet.fft()), frequencies=frequencies, time=morlet.time, is_one_sided=True
+    )
+    with pytest.raises(ValueError, match=refused):
+        direct.jackknife("power", **kwargs)
+    with pytest.warns(UserWarning, match="changed the FFT/time geometry"):
+        connectivity.fourier_coefficients = to_host(morlet.fft())[..., ::2, :]
+    with pytest.raises(ValueError, match=refused):
+        connectivity.jackknife("power", **{**kwargs, "frequency_bands": {"top": (0.4, 0.5)}})
+
+
+def test_band_means_of_one_sided_coefficients_reach_the_last_bin():
+    """Only an integral depends on the last bin's cell: a band mean of
+    one-sided coefficients includes the last bin as any other."""
+    two_sided, one_sided = _real_signal_coefficients(9)
+    kwargs = {"leave_out": "trial", "frequency_bands": {"top": (3, 4)}, "one_sided": True}
     np.testing.assert_allclose(
-        from_one_sided.estimate[0, 0, 0],
-        density * (0.5 if n_samples % 2 else 1.0),
+        one_sided.jackknife("power", **kwargs).estimate,
+        two_sided.jackknife("power", **kwargs).estimate,
         rtol=1e-12,
     )
 

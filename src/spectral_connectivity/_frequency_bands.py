@@ -467,24 +467,25 @@ def _requests_two_sided_density(settings: Mapping[str, Any]) -> bool:
     return "one_sided" in settings and not _validated_flag("one_sided", settings["one_sided"])
 
 
-def _check_bands_of_delay(settings: Mapping[str, Any]) -> None:
-    """Refuse ``frequency_bands`` for ``delay`` with ``frequency_resolution``.
+def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float) -> None:
+    """Refuse ``frequency_bands`` for ``delay`` thinned by ``frequency_resolution``.
 
-    For ``Connectivity.jackknife``, before any measure is computed. With
-    ``frequency_resolution``, ``delay`` keeps one bin per resolution of each
-    pair's run of significant bins and leaves the bins between NaN, and a band
-    with a NaN bin is NaN: every band would be. (The wrappers return those
-    NaN bands, with the request's other measures.)
+    For ``Connectivity.jackknife``, before any measure is computed. With a
+    ``frequency_resolution`` wider than the ``frequency_spacing`` of its bins,
+    ``delay`` keeps one bin per resolution of each pair's run of significant
+    bins and leaves the bins between NaN, and a band with a NaN bin is NaN:
+    every band would be. (The wrappers return those NaN bands, with the
+    request's other measures.) A resolution of at most the spacing keeps
+    every bin and is no different from none.
     """
-    if settings.get("frequency_resolution") is None:
-        return
     msg = (
         "frequency_bands cannot reduce delay computed with frequency_resolution="
-        f"{settings['frequency_resolution']!r}: delay then keeps one bin per "
-        "frequency_resolution and leaves the bins between them NaN, and a band "
-        "with a NaN bin is NaN, so every band would be. Omit frequency_resolution "
-        "to reduce delay to bands, or omit frequency_bands and summarize the bins "
-        "delay keeps yourself (np.nanmean over the frequency axis, say)."
+        f"{frequency_resolution!r} on bins {frequency_spacing!r} apart: delay then "
+        "keeps one bin per frequency_resolution and leaves the bins between them "
+        "NaN, and a band with a NaN bin is NaN, so every band would be. Omit "
+        "frequency_resolution to reduce delay to bands, or omit frequency_bands "
+        "and summarize the bins delay keeps yourself (np.nanmean over the "
+        "frequency axis, say)."
     )
     raise ValueError(msg)
 
@@ -591,10 +592,11 @@ def _reduce_frequency_bands(
         )
         # The coordinates off the frequency axis keep their indexes this way; a
         # DataArray built from a mapping of them would index only the
-        # dimension coordinates.
+        # dimension coordinates. (No coordinate has the frequency dimension
+        # when the frequencies are positions.)
         reduced = (
             data.coords.to_dataset()
-            .drop_dims("frequency")
+            .drop_dims("frequency", errors="ignore")
             .assign({_REDUCED_VARIABLE: (dims, values, dict(data.attrs))})[_REDUCED_VARIABLE]
         )
         reduced.name = data.name
