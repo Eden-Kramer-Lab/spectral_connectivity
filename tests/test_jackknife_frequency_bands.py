@@ -1630,13 +1630,17 @@ def test_a_bias_corrected_interval_stays_in_the_measures_range():
             time_halfbandwidth_product=3,
         )
     )
-    result = connectivity.jackknife(
-        "pairwise_spectral_granger_prediction",
-        leave_out="trial",
-        frequency_bands={"low": (0.05, 0.15), "mid": (0.2, 0.3)},
-        interval_center="bias_corrected",
-        keep_replicates=True,
-    )
+    request = {
+        "leave_out": "trial",
+        "frequency_bands": {"low": (0.05, 0.15), "mid": (0.2, 0.3)},
+        "keep_replicates": True,
+    }
+    with pytest.warns(UserWarning, match="lie wholly outside") as caught:
+        result = connectivity.jackknife(
+            "pairwise_spectral_granger_prediction",
+            interval_center="bias_corrected",
+            **request,
+        )
     lower, upper = result.confidence_interval
     off_diagonal = ~np.eye(2, dtype=bool)
     assert np.all(lower[..., off_diagonal] >= 0)
@@ -1649,6 +1653,18 @@ def test_a_bias_corrected_interval_stays_in_the_measures_range():
         interval_center="bias_corrected",
     )
     assert unclipped.confidence_interval[1][0, 0, 0, 1] < 0
+    # The warning counts the intervals that collapsed and says what to use.
+    n_collapsed = int(np.count_nonzero(unclipped.confidence_interval[1] < 0))
+    (collapsed,) = [w for w in caught if "lie wholly outside" in str(w.message)]
+    message = str(collapsed.message)
+    assert n_collapsed >= 1
+    assert f"{n_collapsed} of {lower.size} bias-corrected intervals" in message
+    assert "interval_center='estimate'" in message
+    assert collapsed.filename == __file__
+    # The default center's interval contains the estimate: nothing collapses.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*lie wholly outside")
+        connectivity.jackknife("pairwise_spectral_granger_prediction", **request)
     np.testing.assert_array_equal(
         np.clip(unclipped.confidence_interval[0], 0, np.inf)[..., off_diagonal],
         lower[..., off_diagonal],

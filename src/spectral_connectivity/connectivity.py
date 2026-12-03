@@ -3564,7 +3564,8 @@ class Connectivity:
             for band statistics (band means and integrals) of biased measures,
             not for per-frequency intervals or band maxima; see Notes. Its
             bounds are clipped into the measure's value range (e.g. ``[0,
-            inf)`` for spectral Granger).
+            inf)`` for spectral Granger), with a ``UserWarning`` when an
+            interval lay wholly outside it and collapsed onto the boundary.
         **method_kwargs
             Keyword arguments forwarded to ``method`` on every replicate.
 
@@ -3739,7 +3740,8 @@ class Connectivity:
         into the measure's value range: a bias-corrected interval collapsed
         at a boundary (``[0, 0]`` for spectral Granger, say) means the
         bias-corrected estimate lies at or beyond it, where the interval says
-        nothing; use the default center there, or a significance test
+        nothing, and a ``UserWarning`` counts the intervals that lay wholly
+        outside the range; use the default center there, or a significance test
         (:func:`~spectral_connectivity.statistics.coherence_significance_pvalue`,
         :meth:`surrogate_test`).
 
@@ -4009,11 +4011,14 @@ class Connectivity:
             # put the whole interval below 0, so the upper bound is clamped too
             # (the estimate's interval always has a nonnegative upper bound).
             lower, upper = result.confidence_interval
+            n_collapsed = int(np.count_nonzero(upper < 0.0))
             result = replace(
                 result,
                 bias_corrected=np.maximum(result.bias_corrected, 0.0),
                 confidence_interval=(np.maximum(lower, 0.0), np.maximum(upper, 0.0)),
             )
+        else:
+            n_collapsed = 0
         if interval_center == "bias_corrected":
             # The registry imports this module, so it is imported here.
             from spectral_connectivity._measure_registry import _MEASURE_SPECS
@@ -4023,12 +4028,24 @@ class Connectivity:
                 # A bias-corrected center can lie beyond the measure's range
                 # (a nonnegative Granger value below 0): keep the bounds in it.
                 low, high = spec.value_range
+                lower, upper = result.confidence_interval
+                n_collapsed += int(np.count_nonzero((upper < low) | (lower > high)))
                 result = replace(
                     result,
-                    confidence_interval=tuple(
-                        np.clip(bound, low, high) for bound in result.confidence_interval
-                    ),
+                    confidence_interval=(np.clip(lower, low, high), np.clip(upper, low, high)),
                 )
+        if n_collapsed:
+            warnings.warn(
+                f"jackknife: {n_collapsed} of {result.estimate.size} bias-corrected "
+                f"intervals of {method} lie wholly outside the measure's range and "
+                "were clipped to a single point on its boundary ([0, 0], say): the "
+                "bias-corrected estimate is beyond the range there, and the interval "
+                "says nothing about the size of the measure. Use the default "
+                "interval_center='estimate' there, or a significance test "
+                "(statistics.coherence_significance_pvalue, surrogate_test).",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
         return replace(
             result,
             replicates=leave_one_out if keep_replicates else None,

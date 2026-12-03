@@ -108,7 +108,15 @@ class JackknifeResult:
         nothing, so the replicate is the estimate there, and
         ``replicate_is_valid`` marks it as not counting. Passing ``estimate``,
         ``replicates`` and ``replicate_is_valid`` back to
-        :func:`jackknife_confidence_interval` reproduces the interval. The
+        :func:`jackknife_confidence_interval`, with the result's
+        ``transformation`` and ``interval_center``, reproduces the interval
+        except where :meth:`Connectivity.jackknife` moved a bound into the
+        measure's range, which the function, given no measure, does not: with
+        ``interval_center="bias_corrected"`` the bounds are clipped to the
+        measure's value range (a Granger interval below 0 becomes ``[0, 0]``),
+        and with ``transformation="fisher"`` those of ``phase_locking_value``
+        and ``imaginary_coherence`` are raised to 0. Clip the function's
+        bounds the same way (``np.clip``) to match. The
         array is the one the interval was computed from, ``n_replicates``
         times the memory of ``estimate``. From
         :func:`jackknife_confidence_interval`, ``leave_one_out`` itself (not a

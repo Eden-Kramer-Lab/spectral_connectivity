@@ -214,8 +214,10 @@ The migration guide for code written against 2.x is
   each bin. `jackknife_confidence_interval(..., replicate_is_valid=...)` takes
   that mask and forms each element's interval from the replicates that count
   in it, with a Student t critical value on their count less one; passing a
-  jackknife's `estimate`, `replicates` and `replicate_is_valid` back
-  reproduces its interval. A NaN replicate that counts still makes its
+  jackknife's `estimate`, `replicates` and `replicate_is_valid` back, with its
+  `transformation` and `interval_center`, reproduces its interval except
+  where `Connectivity.jackknife` clipped a bound into the measure's range. A
+  NaN replicate that counts still makes its
   element's interval NaN. `JackknifeResult` also gains `frequency_bands` (the
   mapping that names the band axis), `frequency_reduction`, `leave_out` (the
   keyword as passed), `leave_out_unit` (what one replicate left out:
@@ -235,7 +237,10 @@ The migration guide for code written against 2.x is
   single frequency the default is already adequate (93-100% coverage, except
   84-87% for magnitude-squared coherence at zero coherence) and the
   bias-corrected center can lower it (to 87.5-97% for Granger), so use it for
-  band statistics, not for per-frequency intervals.
+  band statistics, not for per-frequency intervals. `Connectivity.jackknife`
+  clips its bounds into the measure's value range, and warns when an interval
+  lay wholly outside it and collapsed onto the boundary (`[0, 0]` for a
+  Granger interval below 0), where it says nothing about the measure's size.
 - `Multitaper(line_frequencies=[60, 120])` removes line noise and other
   sinusoidal lines (stimulation artifacts) before the coefficients are
   computed, so every measure uses the cleaned data; the wrappers take it in

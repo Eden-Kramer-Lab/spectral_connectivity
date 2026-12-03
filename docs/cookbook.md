@@ -869,6 +869,14 @@ windows' masks: `valid[:, 0] | valid[:, 1]` for windows 0 and 1 of
 also counts the trials neither window has (ones only a third window kept),
 which leave the statistic unchanged and make its interval too narrow.
 
+`jackknife_confidence_interval` is given no measure, so it does not move
+bounds into a measure's range as `Connectivity.jackknife` does: with
+`interval_center="bias_corrected"` the method clips its bounds to the
+measure's value range (a Granger interval that falls below 0 becomes
+`[0, 0]`, with a warning: it says nothing about the measure's size, so use
+the default center there). To match it from saved replicates, pass `result.transformation`
+and `result.interval_center` and clip the bounds the same way.
+
 ## Select a frequency range
 
 `frequency_range=(low, high)` includes both endpoints. With 0.5-second windows
