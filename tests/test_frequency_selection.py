@@ -1214,3 +1214,137 @@ def test_morlet_validity_covers_bins_that_frequency_resolution_skips():
         connectivity_kwargs={"frequency_resolution": 4.0},  # a step of two 2 Hz bins
     )
     np.testing.assert_array_equal(psi.valid_time, every_bin)
+
+
+@pytest.mark.parametrize("frequency_bands", [None, 5, {}], ids=["none", "number", "empty"])
+def test_band_reduce_refuses_what_is_not_a_mapping_of_bands(frequency_bands):
+    """A request that is not a non-empty mapping is refused as one, before it
+    is read as a mapping."""
+    power = xr.DataArray(
+        np.ones((1, 4)),
+        dims=("time", "frequency"),
+        coords={"frequency": [1.0, 2.0, 3.0, 4.0]},
+        attrs={"measure": "power"},
+    )
+    with pytest.raises(ValueError, match="frequency_bands must be a non-empty mapping"):
+        frequency_band_reduce(power, frequency_bands)
+
+
+@pytest.mark.parametrize(
+    ("frequency_bands", "frequency_reduction", "message"),
+    [
+        ({"a": (1, 2)}, "median", "frequency_reduction must be either 'mean' or 'integral'"),
+        ({"a": (7, 9)}, "mean", "Band 'a' .* contains no frequency bin"),
+    ],
+)
+def test_a_refused_band_request_does_not_warn_about_discarded_coordinates(
+    frequency_bands, frequency_reduction, message
+):
+    """The warning that existing band coordinates are discarded describes a
+    reduction that happens: a request refused for its bands or its reduction
+    raises without it."""
+    power = xr.DataArray(
+        np.ones((1, 4)),
+        dims=("time", "frequency"),
+        coords={"frequency": [1.0, 2.0, 3.0, 4.0], "band": 1},
+        attrs={"measure": "power"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match=message):
+            frequency_band_reduce(
+                power, frequency_bands, frequency_reduction=frequency_reduction
+            )
+
+
+class _RecordingBackendArray(xr.backends.BackendArray):
+    """An array on "disk" that records the frequency bins each read loads."""
+
+    def __init__(self, values):
+        self._values = values
+        self.shape = values.shape
+        self.dtype = values.dtype
+        self.frequency_bins_read = []
+
+    def __getitem__(self, key):
+        return xr.core.indexing.explicit_indexing_adapter(
+            key, self.shape, xr.core.indexing.IndexingSupport.OUTER, self._read
+        )
+
+    def _read(self, key):
+        self.frequency_bins_read.append(np.arange(self.shape[1])[key[1]].tolist())
+        return self._values[key]
+
+
+@pytest.mark.parametrize("frequency_reduction", ["mean", "integral"])
+def test_band_reduce_loads_only_the_bins_of_its_bands(frequency_reduction):
+    """A variable still on disk (as ``xarray.open_dataarray`` returns it) is
+    read through xarray, so a narrow band loads its own bins, not the whole
+    frequency axis."""
+    rng = np.random.default_rng(0)
+    values = rng.uniform(1, 2, (4, 512, 2))
+    on_disk = _RecordingBackendArray(values)
+    coords = {"time": np.arange(4.0), "frequency": np.arange(512.0)}
+    # Through a Dataset, as a backend builds it: nothing is read yet.
+    lazy = xr.Dataset(
+        {
+            "power": xr.Variable(
+                ("time", "frequency", "source"),
+                xr.core.indexing.LazilyIndexedArray(on_disk),
+                attrs={"measure": "power"},
+            )
+        },
+        coords=coords,
+    )["power"]
+    assert on_disk.frequency_bins_read == []
+    bands = {"narrow": (20, 22), "other": (100.2, 101.2)}
+
+    reduced = frequency_band_reduce(lazy, bands, frequency_reduction=frequency_reduction)
+
+    # An integral also reads bin 100, whose cell reaches into the band from below.
+    read = {"mean": [20, 21, 22, 101], "integral": [20, 21, 22, 100, 101]}
+    assert on_disk.frequency_bins_read == [read[frequency_reduction]]
+    in_memory = xr.DataArray(
+        values, dims=lazy.dims, coords=coords, name="power", attrs={"measure": "power"}
+    )
+    xr.testing.assert_identical(
+        reduced,
+        frequency_band_reduce(in_memory, bands, frequency_reduction=frequency_reduction),
+    )
+
+
+def test_band_reduce_reads_a_frequency_dimension_without_a_coordinate():
+    """A DataArray's ``frequency`` dimension with no coordinate of its own is
+    read by position (0, 1, 2, ...), as xarray labels it."""
+    data = xr.DataArray([[1.0, 2.0, 3.0], [5.0, 7.0, 9.0]], dims=("signal", "frequency"))
+    assert "frequency" not in data.coords
+    reduced = frequency_band_reduce(data, {"low": (0, 1), "top": (2, 2)})
+    assert reduced.dims == ("signal", "band")
+    np.testing.assert_array_equal(reduced.values, [[1.5, 3.0], [6.0, 9.0]])
+
+
+def test_band_reduce_keeps_the_indexes_of_other_dimensions():
+    """An index set on a coordinate of a dimension the reduction does not
+    touch survives it, so the result can still be selected by it."""
+    coherence = xr.DataArray(
+        np.arange(24.0).reshape(3, 8),
+        dims=("time", "frequency"),
+        coords={
+            "time": [0.0, 0.5, 1.0],
+            "time_ms": ("time", [0.0, 500.0, 1000.0]),
+            "frequency": np.arange(8.0),
+        },
+        attrs={"measure": "magnitude_squared_coherence"},
+    ).set_xindex("time_ms")
+    try:
+        coherence.assign_coords(session=1)
+    except ValueError as error:
+        # xarray 2023.1 refuses any merge of an object with two indexes on one
+        # dimension, so it cannot reduce one either.
+        pytest.skip(f"this xarray cannot assign to such an object: {str(error)[:60]}")
+
+    reduced = frequency_band_reduce(coherence, {"low": (1, 3), "high": (4, 7)})
+
+    assert set(reduced.xindexes) == {"time", "time_ms", "band"}
+    xr.testing.assert_identical(reduced.sel(time_ms=500.0), reduced.isel(time=1))
+    np.testing.assert_array_equal(reduced.sel(time_ms=500.0, band="low"), 10.0)

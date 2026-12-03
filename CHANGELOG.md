@@ -68,7 +68,8 @@ The migration guide for code written against 2.x is
   (weighted) phase lag index, pairwise phase consistency, the zero-coherence
   test of `delay` and `group_delay`, and `jackknife` use each bin's count. A
   bin keeping fewer than two observations is NaN in the debiased measures,
-  and one keeping fewer than three in the jackknife, with a warning.
+  and one keeping fewer than three in the jackknife, with a warning; one
+  keeping none is NaN without one.
 - A boxcar `MorletWavelet(edge_mode="nan")` with an expectation that pools
   time now works with the debiased phase-lag measures, pairwise phase
   consistency, and `delay`/`group_delay`, counting each frequency's valid
@@ -170,7 +171,77 @@ The migration guide for code written against 2.x is
   interval includes the variability between trials; the default interval is
   too narrow when coupling varies across trials. It needs an expectation that
   averages trials and at least 3 trials, and is allowed when the tapers within
-  a trial are correlated. The default (`"observation"`) is unchanged.
+  a trial are correlated. The default (`"observation"`) is unchanged, except
+  that with one taper per trial and `observations_are_independent=False` it is
+  now computed rather than refused, since its units are then whole trials.
+- `Connectivity.jackknife(method, frequency_bands={name: (low, high)},
+  frequency_reduction="mean")` gives intervals for band statistics: the
+  measure of the data and of every leave-one-out replicate is reduced to the
+  bands (as `frequency_band_reduce` reduces them, with its checks and
+  messages) before the interval is formed, and the result has a band axis in
+  place of the frequency axis. It refuses to leave out tapers of the same
+  samples: different tapers' coefficients are correlated across frequencies
+  within the bandwidth, so in simulation a nominal 95% interval leaving out
+  one taper at a time covered only 43-81% of band means (and band maxima very
+  unevenly, 43-95%), while leaving out trials covered 92-96% of band means at
+  moderate or strong coherence (87% at a weak band-mean coherence of 0.07
+  with 5 trials, from the estimate's bias) and 69-96% of band maxima. Allowed
+  units are whole trials (`leave_out="trial"`,
+  `expectation_type="trials"`, or one taper per trial) and Welch segments,
+  which a new optional `SpectralTransform` attribute,
+  `observations_are_time_segments`, records (`Welch` sets it, labeled
+  results record it, and `Connectivity(..., observations_are_time_segments=
+  True)` states it for coefficients passed directly, which are otherwise
+  taken as tapers; reassigning `fourier_coefficients` resets it to `False`,
+  with a warning if it was `True`). `delay` is reduced on the bins of its `frequency_range`, as in
+  the wrappers, and is refused with a `frequency_resolution` wider than its
+  bin spacing, which leaves the bins between the ones it keeps NaN, so that
+  every band would be NaN.
+  `transformation="circular"` makes the band mean circular for
+  a measure the package does not know to be a phase. A band integral that
+  reaches the last bin's cell of one-sided coefficients passed directly is
+  refused: they do not record their FFT length, and that cell holds twice the
+  power for an even length (the Nyquist bin) that it holds for an odd one.
+- `Connectivity.jackknife(..., keep_replicates=True)` returns the
+  leave-one-out replicates as `JackknifeResult.replicates`,
+  `(n_replicates, *estimate.shape)`, untransformed, for an interval on any
+  other statistic through `jackknife_confidence_interval` (use
+  `leave_out="trial"` replicates for a statistic combining frequencies). They
+  take `n_replicates` times the memory of the estimate, so they are `None`
+  unless requested. Where observation weights drop a unit from some bins, the
+  replicates hold the measure without each unit in every bin (the estimate,
+  in a bin that never had the unit), and the new
+  `JackknifeResult.replicate_is_valid` marks the replicates that count in
+  each bin. `jackknife_confidence_interval(..., replicate_is_valid=...)` takes
+  that mask and forms each element's interval from the replicates that count
+  in it, with a Student t critical value on their count less one; passing a
+  jackknife's `estimate`, `replicates` and `replicate_is_valid` back, with its
+  `transformation` and `interval_center`, reproduces its interval except
+  where `Connectivity.jackknife` clipped a bound into the measure's range. A
+  NaN replicate that counts still makes its
+  element's interval NaN. `JackknifeResult` also gains `frequency_bands` (the
+  mapping that names the band axis), `frequency_reduction`, `leave_out` (the
+  keyword as passed), `leave_out_unit` (what one replicate left out:
+  `"trial"`, `"taper"` or `"segment"`) and `interval_center`; the seven new
+  fields default to `None`, and `jackknife_confidence_interval` sets
+  `replicates` to its input.
+- `Connectivity.jackknife(..., interval_center="bias_corrected")`, and the
+  same keyword of `jackknife_confidence_interval`, center the interval on the
+  jackknife's bias-corrected estimate (on the transformed scale, same
+  half-width) instead of on the estimate (the default, unchanged). It is for
+  band statistics of biased measures: band averaging shrinks the spread but
+  not the bias. The gain depends on the model and the pair: with 10 trials
+  intervals centered on the estimate covered 45-78% for band-mean spectral
+  Granger and 40-94% for partial coherence in simulation, against 92-99%
+  centered on the bias-corrected estimate. It does not help at zero
+  coherence, and lowers band-maximum coverage (from 93-96% to 87.5-94%). At a
+  single frequency the default is already adequate (93-100% coverage, except
+  84-87% for magnitude-squared coherence at zero coherence) and the
+  bias-corrected center can lower it (to 87.5-97% for Granger), so use it for
+  band statistics, not for per-frequency intervals. `Connectivity.jackknife`
+  clips its bounds into the measure's value range, and warns when an interval
+  lay wholly outside it and collapsed onto the boundary (`[0, 0]` for a
+  Granger interval below 0), where it says nothing about the measure's size.
 - `Multitaper(line_frequencies=[60, 120])` removes line noise and other
   sinusoidal lines (stimulation artifacts) before the coefficients are
   computed, so every measure uses the cleaned data; the wrappers take it in
@@ -972,6 +1043,10 @@ Entries marked *Unreleased* fix defects that existed only in development
 builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 2.x is affected by them.
 
+- *Unreleased:* the jackknife's whole-circle and saturated-coherence
+  (Fisher boundary) warnings point at the caller's line, not at the package's
+  internals. They did from `jackknife_confidence_interval`, but from
+  `Connectivity.jackknife` they pointed into `connectivity.py`.
 - *Unreleased:* `Connectivity.jackknife` of a measure defined on a
   `Connectivity` subclass failed with `AttributeError` after computing the
   estimate (the replicates were rebuilt as plain `Connectivity`), and a
