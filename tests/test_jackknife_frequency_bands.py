@@ -2081,6 +2081,29 @@ def test_replicate_is_valid_broadcasts_against_the_replicates():
     )
 
 
+@pytest.mark.parametrize("shape", [(4,), (1, 4), (5, 4)], ids=str)
+def test_a_mask_shared_by_the_replicates_counts_each_of_them(shape):
+    """A mask without the replicate axis, or of length 1 along it, marks
+    elements, the same for every replicate: an element it marks has all five
+    replicates and one it does not has none, as when the mask is written out
+    in full."""
+    rng = np.random.default_rng(11)
+    replicates = rng.standard_normal((5, 4)) + 3.0
+    estimate = replicates.mean(axis=0)
+    marked = np.array([True, True, True, False])
+    result = jackknife_confidence_interval(
+        estimate, replicates, replicate_is_valid=np.broadcast_to(marked, shape)
+    )
+    unmasked = jackknife_confidence_interval(estimate[:3], replicates[:, :3])
+    np.testing.assert_array_equal(result.n_observations, [5, 5, 5, 0])
+    np.testing.assert_allclose(result.standard_error[:3], unmasked.standard_error, rtol=1e-12)
+    for bound, expected in zip(
+        result.confidence_interval, unmasked.confidence_interval, strict=True
+    ):
+        np.testing.assert_allclose(bound[:3], expected, rtol=1e-12)
+        assert np.isnan(bound[3])
+
+
 def test_the_result_records_the_unit_each_replicate_left_out(time_series):
     """``leave_out`` is the keyword; ``leave_out_unit`` says whether a
     replicate left out a whole trial, a taper, or a segment in time."""

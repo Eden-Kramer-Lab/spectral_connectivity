@@ -752,6 +752,15 @@ def _jackknife_interval(
         replicate_mean = np.mean(transformed_replicates, axis=0)
         squared_deviations = np.sum((transformed_replicates - replicate_mean) ** 2, axis=0)
     else:
+        # One entry per replicate on the first axis, so that the counts below
+        # are of replicates: a mask without that axis, or of length 1 along
+        # it, marks elements, the same for every replicate.
+        replicate_is_valid = np.broadcast_to(
+            replicate_is_valid,
+            np.broadcast_shapes(
+                replicate_is_valid.shape, (n_replicates,) + (1,) * (replicates.ndim - 1)
+            ),
+        )
         n_valid = np.sum(replicate_is_valid, axis=0)
         threshold = min(_MIN_JACKKNIFE_REPLICATES, n_replicates)
         too_few = n_valid < threshold
