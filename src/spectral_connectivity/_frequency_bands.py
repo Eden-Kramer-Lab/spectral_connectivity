@@ -578,10 +578,11 @@ def _reduce_frequency_bands(
         )
         # The coordinates off the frequency axis keep their indexes this way; a
         # DataArray built from a mapping of them would index only the
-        # dimension coordinates.
+        # dimension coordinates. (No coordinate has the frequency dimension
+        # when the frequencies are positions.)
         reduced = (
             data.coords.to_dataset()
-            .drop_dims("frequency")
+            .drop_dims("frequency", errors="ignore")
             .assign({_REDUCED_VARIABLE: (dims, values, dict(data.attrs))})[_REDUCED_VARIABLE]
         )
         reduced.name = data.name

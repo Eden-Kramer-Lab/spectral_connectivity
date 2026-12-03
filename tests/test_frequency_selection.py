@@ -1313,6 +1313,16 @@ def test_band_reduce_loads_only_the_bins_of_its_bands(frequency_reduction):
     )
 
 
+def test_band_reduce_reads_a_frequency_dimension_without_a_coordinate():
+    """A DataArray's ``frequency`` dimension with no coordinate of its own is
+    read by position (0, 1, 2, ...), as xarray labels it."""
+    data = xr.DataArray([[1.0, 2.0, 3.0], [5.0, 7.0, 9.0]], dims=("signal", "frequency"))
+    assert "frequency" not in data.coords
+    reduced = frequency_band_reduce(data, {"low": (0, 1), "top": (2, 2)})
+    assert reduced.dims == ("signal", "band")
+    np.testing.assert_array_equal(reduced.values, [[1.5, 3.0], [6.0, 9.0]])
+
+
 def test_band_reduce_keeps_the_indexes_of_other_dimensions():
     """An index set on a coordinate of a dimension the reduction does not
     touch survives it, so the result can still be selected by it."""
