@@ -1112,3 +1112,102 @@ def test_surrogates_do_not_repeat_the_single_observation_warning():
         sum("observation_weights leave fewer than 2 independent" in m for m in messages) == 1
     )
     assert np.isnan(result.p_value[0]).all()
+
+
+def _weights_keeping_two_units(uneven_axis):
+    """Weights of 2 windows, 10 trials, 3 tapers and 16 frequencies that leave
+    the first window, trial, or 4 frequencies 2 units and the others more."""
+    weights = np.ones((2, 10, 3, 16, 1))
+    if uneven_axis == "time":
+        weights[0, 2:] = 0.0
+    elif uneven_axis == "trial":
+        weights = np.ones((10, 2, 3, 16, 1))
+        weights[2:, 0] = 0.0
+    else:
+        weights[:, 2:, :, 3:7] = 0.0
+        if uneven_axis == "frequency, windows averaged":
+            weights[1, :, :, 3:7] = 0.0
+    return weights
+
+
+def _few_conjugations_message(connectivity, measure, **kwargs):
+    with pytest.warns(UserWarning, match="distinct surrogates") as record:
+        result = connectivity.surrogate_test(
+            measure, kind="conjugation", n_surrogates=19, random_state=0, **kwargs
+        )
+    (message,) = [str(w.message) for w in record if "distinct surrogates" in str(w.message)]
+    return message, result
+
+
+@pytest.mark.parametrize(
+    ("measure", "expectation_type", "axes"),
+    [
+        ("imaginary_coherence", "trials_tapers", (1, 2, 3)),
+        ("imaginary_coherence", "trials", (1, 2, 3, 4)),
+        ("phase_slope_index", "trials_tapers", (1, 2)),
+    ],
+)
+def test_few_conjugations_advice_makes_each_window_a_family(measure, expectation_type, axes):
+    """The suggested fwer_axis fits the measure's axes, gives one family per
+    time window, and is not suggested again once it is used."""
+    rng = np.random.default_rng(18)
+    connectivity = Connectivity(
+        _coefficients(rng, (2, 10, 3, 16, 2)),
+        observation_weights=_weights_keeping_two_units("time"),
+        expectation_type=expectation_type,
+    )
+    message, _ = _few_conjugations_message(connectivity, measure)
+    assert "dominate the family maximum" in message
+    assert f"fwer_axis={axes} makes each time window its own family" in message
+
+    message, result = _few_conjugations_message(connectivity, measure, fwer_axis=axes)
+    assert result.null_maxima.shape == (19, 2)
+    assert "only 2**1 = 2 distinct surrogates" in message
+    assert "dominate the family maximum" not in message
+    assert "fwer_axis" not in message
+
+
+@pytest.mark.parametrize(
+    ("uneven_axis", "expectation_type"),
+    [
+        ("frequency", "trials_tapers"),
+        ("frequency, windows averaged", "time_trials_tapers"),
+        ("trial", "time_tapers"),
+    ],
+)
+def test_few_conjugations_advice_is_omitted_where_windows_do_not_differ(
+    uneven_axis, expectation_type
+):
+    """Separating the time windows cannot help where the units differ between
+    frequencies or trials, or where the windows are averaged."""
+    rng = np.random.default_rng(19)
+    weights = _weights_keeping_two_units(uneven_axis)
+    connectivity = Connectivity(
+        _coefficients(rng, (*weights.shape[:-1], 2)),
+        observation_weights=weights,
+        expectation_type=expectation_type,
+        time_bins_are_disjoint=True,
+    )
+    message, _ = _few_conjugations_message(connectivity, "imaginary_coherence")
+    assert "only 2 independent units" in message
+    assert "dominate the family maximum" in message
+    assert "fwer_axis" not in message
+
+
+def test_untested_bin_count_includes_bins_without_units():
+    """The warning about bins with fewer than 2 units counts those with none."""
+    rng = np.random.default_rng(20)
+    weights = np.ones((3, 6, 3, 16, 1))
+    weights[0] = 0.0
+    weights[1, 1:] = 0.0
+    connectivity = Connectivity(
+        _coefficients(rng, (3, 6, 3, 16, 2)), observation_weights=weights
+    )
+    n_frequencies = 9  # 0 Hz to Nyquist of 16 bins
+    with pytest.warns(
+        UserWarning, match=f"in {2 * n_frequencies} of {3 * n_frequencies} bins"
+    ):
+        result = connectivity.surrogate_test(
+            "magnitude_squared_coherence", kind="conjugation", n_surrogates=5, random_state=0
+        )
+    assert np.isnan(result.p_value[:2]).all()

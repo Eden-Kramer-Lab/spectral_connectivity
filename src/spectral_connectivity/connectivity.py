@@ -4018,7 +4018,13 @@ class Connectivity:
             kind, method, unit_axes, estimate, tested, method_kwargs
         )
         if kind == "conjugation":
-            self._warn_few_distinct_conjugations(units[tested], n_surrogates)
+            self._warn_few_distinct_conjugations(
+                units,
+                tested,
+                family_axes,
+                self._result_dims(method, estimate.ndim),
+                n_surrogates,
+            )
         tally = _SurrogateTally(
             _surrogate_statistic(estimate, alternative), tested, family_axes, n_surrogates
         )
@@ -4202,17 +4208,25 @@ class Connectivity:
 
     @staticmethod
     def _warn_few_distinct_conjugations(
-        tested_units: NDArray[np.intp], n_surrogates: int
+        units: NDArray[np.intp],
+        tested: NDArray[np.bool_],
+        family_axes: tuple[int, ...],
+        dims: tuple[str, ...] | None,
+        n_surrogates: int,
     ) -> None:
         """Warn if the tested bin with fewest units allows fewer distinct
         conjugations than ``n_surrogates``.
 
-        ``tested_units`` holds the unit count of each tested element. Where
-        ``observation_weights`` leave some bins fewer units than others, the
-        warning says that those bins can dominate the family maximum.
+        ``units`` holds the unit count of each element of the result, whose
+        axes are named ``dims`` (``None`` if unknown). Where
+        ``observation_weights`` leave some bins of a family fewer units than
+        others, the warning says that those bins can dominate its maximum. It
+        suggests making each time window its own family only if every family
+        then has bins of equal units.
         """
-        if tested_units.size == 0:
+        if not tested.any():
             return
+        tested_units = units[tested]
         n_units = int(tested_units.min())
         if n_units - 1 >= math.log2(n_surrogates):
             return
@@ -4221,13 +4235,28 @@ class Connectivity:
         n_distinct = 2 ** (n_units - 1)
         uneven = int(tested_units.max()) > n_units
         where = " with nonzero observation_weights in some tested bins" if uneven else ""
-        family = (
-            " Such bins can dominate the family maximum and raise fwer_p_value "
-            "in the bins with more units; for a pairwise measure, "
-            "fwer_axis=(1, 2, 3) makes each time window its own family."
-            if uneven
-            else ""
-        )
+
+        def uneven_within(axes: tuple[int, ...]) -> bool:
+            fewest = np.where(tested, units, np.iinfo(np.intp).max).min(axis=axes)
+            most = np.where(tested, units, 0).max(axis=axes)
+            return bool((fewest < most).any())
+
+        family = ""
+        if uneven_within(family_axes):
+            family = (
+                " Such bins can dominate the family maximum and raise fwer_p_value "
+                "in the bins with more units"
+            )
+            # Kept time windows are the result's first axis.
+            within_window = tuple(axis for axis in family_axes if axis != 0)
+            if (
+                dims is not None
+                and dims[0] == "time"
+                and within_window
+                and not uneven_within(within_window)
+            ):
+                family += f"; fwer_axis={within_window} makes each time window its own family"
+            family += "."
         warnings.warn(
             f"surrogate_test(kind='conjugation'): only {n_units} independent "
             f"units (trials and averaged non-overlapping time windows){where}, so "
@@ -4405,7 +4434,7 @@ class Connectivity:
         )
         enough = units_per_element >= 2
         if (tested & ~enough).any():
-            too_few = (valid_units > 0) & (valid_units < 2)
+            too_few = valid_units < 2
             warnings.warn(
                 f"surrogate_test(kind={kind!r}): observation_weights leave fewer than "
                 f"2 {units} in {int(too_few.sum())} of {too_few.size} bins, too few "
