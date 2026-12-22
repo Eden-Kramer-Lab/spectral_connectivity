@@ -105,7 +105,10 @@ class SurrogateTestResult:
     ``p_value`` and ``fwer_p_value`` have the shape of the measure, e.g.
     ``(n_time, n_nonnegative_frequencies, n_signals, n_signals)`` for a
     pairwise connectivity measure. An element is tested unless it is on the
-    diagonal (a signal with itself), its estimate is not finite, or its
+    diagonal (a signal with itself), its estimate is not finite,
+    ``observation_weights`` leave its bin fewer than 2 independent units
+    (trials and averaged non-overlapping time windows, for
+    ``kind="phase_rotation"`` and ``kind="conjugation"``), or its
     frequency is within ``half_bandwidth`` of 0 Hz or Nyquist (for
     ``kind="phase_rotation"``) or its coefficients are real, which
     conjugation leaves unchanged (for ``kind="conjugation"``: the
