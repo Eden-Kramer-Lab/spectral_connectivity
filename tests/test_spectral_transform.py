@@ -384,3 +384,18 @@ def test_band_power_up_to_the_last_bin_without_a_recorded_rate(n_samples):
     )
     with pytest.raises(ValueError, match=r"band 'top': .*records no Nyquist frequency"):
         band_power(one_sided, ["below", "top"])
+
+
+def test_a_two_sided_transform_of_one_bin_records_no_nyquist_frequency():
+    """One bin at 0 Hz places no Nyquist frequency, and power is computed."""
+
+    class OneBin:
+        frequencies = np.array([0.0])
+        time = np.array([0.0])
+
+        def fft(self):
+            return np.arange(1.0, 9.0).reshape(1, 4, 1, 1, 2) + 0j
+
+    result = connectivity_to_xarray(OneBin(), method="power")
+    np.testing.assert_allclose(result.values.ravel(), [21.0, 30.0])
+    assert "nyquist_frequency" not in result.attrs

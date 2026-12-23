@@ -1588,8 +1588,11 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   an even length), so nothing is recorded for them and an `"integral"` band
   that takes any of their last bin's cell now raises `ValueError`, for even
   lengths too, where the result used to be right: pass the two-sided
-  coefficients, or end the band at the midpoint of the last two bins. Bands
-  below that cell, band means, and one-sided coefficients on a normalized
+  coefficients, end the band at the midpoint of the last two bins, or record
+  the Nyquist frequency, if you know it, on the unreduced DataArray
+  (`result.assign_attrs(nyquist_frequency=...)`) and reduce that. Bins whose
+  spacing rules an FFT out (a wavelet transform's log-spaced frequencies),
+  bands below that cell, band means, and one-sided coefficients on a normalized
   grid (cycles/sample, Nyquist at 0.5) are integrated as before, and so is a
   grid whose last bin the wrapper's `frequency_decimation` dropped.
   `frequency_band_reduce` judges the last bin of the result it is given, so

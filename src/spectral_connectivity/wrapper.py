@@ -414,8 +414,12 @@ def frequency_band_reduce(
     its cell holds twice the band power in one case that it holds in the
     other: an ``"integral"`` band that takes any of that cell (above the
     midpoint of the last two bins) raises ``ValueError``, in the wrappers and
-    here. Compute the result from the two-sided coefficients, or end the band
-    below that cell. The last bin meant is that of ``result`` as given: for
+    here. Compute the result from the two-sided coefficients, end the band
+    below that cell, or, if you know the Nyquist frequency (half the sampling
+    rate), record it on the DataArray:
+    ``result.assign_attrs(nyquist_frequency=...)``. Bins no FFT has, such as
+    a wavelet transform's log-spaced frequencies, are integrated to the last
+    one. The last bin meant is that of ``result`` as given: for
     such a result already cropped or decimated, whose last bin may be an
     interior bin of the grid as computed, pass ``frequency_range`` or
     ``frequency_decimation`` together with the bands to the wrapper instead,
