@@ -16,9 +16,11 @@ from spectral_connectivity._measure_registry import (
 )
 from spectral_connectivity._provenance import _canonical_json, _with_frequency_grid_metadata
 from spectral_connectivity.connectivity import (
+    _GRID_SPACING_RTOL,
     _bins_on_bounds,
     _frequency_interval_mask,
     _FrequencySelection,
+    _last_place,
 )
 from spectral_connectivity.utils import (
     _validated_flag,
@@ -93,6 +95,88 @@ def _band_integration_weights(
         np.minimum(upper, high) - np.maximum(lower, low), 0.0, None
     )
     return weights
+
+
+# How far a step may be from a whole number of the smallest steps, in smallest
+# steps, for the grid still to be read as an FFT's. Wide, because taking an FFT's
+# bins for others integrates its last cell wrongly, while the reverse only
+# refuses: bins rounded to a tenth of their spacing are still an FFT's.
+_FFT_STEP_TOLERANCE = 0.1
+
+
+def _may_be_fft_bins(frequencies: NDArray[np.floating]) -> bool:
+    """Whether a frequency grid may hold an FFT's bins, the last its Nyquist bin.
+
+    An FFT's bins are evenly spaced, and with some of them removed (line noise)
+    every step between neighbours is a whole number of the smallest one. The
+    steps of other grids, a wavelet transform's log-spaced frequencies say, are
+    not. A few such frequencies can pass for an FFT's (10, 20, 40 and 80 Hz),
+    and an FFT's bins thinned until no two neighbours are left can fail to.
+
+    Parameters
+    ----------
+    frequencies : NDArray[floating], shape (n_frequencies,)
+        Distinct frequencies, at least two.
+    """
+    steps = np.diff(np.sort(frequencies.astype(float)))
+    # The mean of the single steps: one alone carries its bins' rounding.
+    n_steps = steps / steps[steps < 1.5 * steps.min()].mean()
+    return bool(np.all(np.abs(n_steps - np.round(n_steps)) <= _FFT_STEP_TOLERANCE))
+
+
+def _refuse_bands_in_the_last_cell(
+    frequencies: NDArray[np.floating],
+    frequency_bands: Mapping[str, tuple[float, float]],
+    *,
+    kept: _KeptBins | None = None,
+    source: str,
+    remedy: str,
+) -> None:
+    """Refuse integral bands that take any of the last bin's cell, for a grid
+    of which nothing says whether that bin is the Nyquist bin.
+
+    The integral folds the cell of the Nyquist bin, which only an even FFT
+    length has, so the last cell holds twice the band power for an even length
+    that it holds for an odd one. A band whose bound lies on the cell's edge,
+    by the rule that places a bin on a band's bound
+    (:func:`_frequency_interval_mask`), takes none of it.
+
+    Parameters
+    ----------
+    frequencies : NDArray[floating], shape (n_frequencies,)
+        The grid, of at least two bins.
+    frequency_bands : mapping of str to (float, float)
+        Valid bands.
+    kept : tuple, optional
+        See :func:`_band_integration_weights`.
+    source : str
+        What records no Nyquist frequency, for the message.
+    remedy : str
+        What to do instead of ending the band below the cell, for the message.
+    """
+    spacing = float(frequencies[-1] - frequencies[-2])
+    allowance = _GRID_SPACING_RTOL * spacing + 2 * float(_last_place(frequencies[-1]))
+    reaching = [
+        name
+        for name, (low, high) in frequency_bands.items()
+        if _band_integration_weights(frequencies, low, high, None, kept)[-1]
+        > allowance + 2 * float(_last_place(high))
+    ]
+    if not reaching:
+        return
+    last_cell = float(frequencies[-2] + frequencies[-1]) / 2
+    msg = (
+        f"frequency_reduction='integral' cannot integrate "
+        f"band{'s' if len(reaching) > 1 else ''} "
+        f"{', '.join(repr(name) for name in reaching)}: the band reaches the cell "
+        f"of the last frequency bin ({float(frequencies[-1])!r}), above "
+        f"{last_cell!r}, and {source} no Nyquist frequency. The integral folds the "
+        "cell of the Nyquist bin, which the last bin of an FFT is for an even "
+        "length and is not for an odd one, so the cell holds twice the band power "
+        "in one case that it holds in the other. "
+        f"{remedy}, or end the band at or below {last_cell!r}."
+    )
+    raise ValueError(msg)
 
 
 def _recorded_nyquist_frequency(attrs: Mapping[Any, Any]) -> float | None:
@@ -470,17 +554,17 @@ def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float)
     ``frequency_resolution`` wider than the ``frequency_spacing`` of its bins,
     ``delay`` keeps one bin per resolution of each pair's run of significant
     bins and leaves the bins between NaN, and a band with a NaN bin is NaN:
-    every band of more than one bin would be. (The wrappers return those NaN bands, with the
-    request's other measures.) A resolution of at most the spacing keeps
-    every bin and is no different from none.
+    every band of more than one bin would be. (The wrappers return those NaN
+    bands, with the request's other measures.) A resolution of at most the
+    spacing keeps every bin and is no different from none.
     """
     msg = (
         "frequency_bands cannot reduce delay computed with frequency_resolution="
         f"{frequency_resolution!r} on bins {frequency_spacing!r} apart: delay then "
         "keeps one bin per frequency_resolution and leaves the bins between them "
         "NaN, and a band with a NaN bin is NaN, so every band of more than one "
-        "bin would be. Omit "
-        "frequency_resolution to reduce delay to bands, or omit frequency_bands "
+        "bin would be. Omit frequency_resolution to reduce delay to bands, or "
+        "omit frequency_bands "
         "and summarize the bins delay keeps yourself (np.nanmean over the "
         "frequency axis, say)."
     )

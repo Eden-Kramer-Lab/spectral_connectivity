@@ -3356,6 +3356,8 @@ class Connectivity:
             _band_reducer,
             _check_bands_of_delay,
             _frequency_reduced_message,
+            _may_be_fft_bins,
+            _refuse_bands_in_the_last_cell,
             _requests_two_sided_density,
         )
         from spectral_connectivity._measure_registry import (
@@ -3428,41 +3430,20 @@ class Connectivity:
             nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-        grid = self.frequencies
         if (
             is_integral
             and self._is_one_sided
             and self._nyquist_frequency is None
-            # Bins that are not evenly spaced (a wavelet transform's) are not
-            # an FFT's, so the last one is an ordinary bin.
-            and (len(grid) < 2 or _uniform_grid_spacing(grid) is not None)
+            and _may_be_fft_bins(self.frequencies)
         ):
-            # The bands are valid here.
-            last_cell = float(grid[-2] + grid[-1]) / 2 if len(grid) > 1 else -np.inf
-            # A bound within rounding of the cell's edge takes none of the
-            # cell: the allowance that places a bin on a band's bound.
-            allowance = 1e-6 * float(grid[-1] - grid[-2]) if len(grid) > 1 else 0.0
-            reaching = [
-                name
-                for name, (_, high) in zip(frequency_bands, reducer.bounds, strict=True)
-                if high > last_cell + allowance
-            ]
-            if reaching:
-                msg = (
-                    f"frequency_reduction='integral' cannot integrate "
-                    f"band{'s' if len(reaching) > 1 else ''} "
-                    f"{', '.join(repr(name) for name in reaching)} of one-sided "
-                    f"coefficients: the band reaches the cell of the last frequency "
-                    f"bin ({float(grid[-1])!r}), above {last_cell!r}. That bin is the "
-                    "Nyquist bin, whose cell the integral folds, for an even FFT "
-                    "length, and an ordinary bin for an odd one, so the cell holds "
-                    "twice the band power in one case that it holds in the other, "
-                    "and one-sided coefficients passed directly record neither "
-                    "their FFT length nor a sampling rate. Pass the two-sided "
-                    "coefficients (np.fft.fft, with frequencies from "
-                    f"np.fft.fftfreq), or end the band at or below {last_cell!r}."
-                )
-                raise ValueError(msg)
+            # The bands are valid here, on a grid of at least two bins.
+            _refuse_bands_in_the_last_cell(
+                self.frequencies,
+                dict(zip(frequency_bands, reducer.bounds, strict=True)),
+                source="one-sided coefficients record",
+                remedy="Pass the two-sided coefficients (np.fft.fft, with "
+                "frequencies from np.fft.fftfreq)",
+            )
         return reducer
 
     def _frequency_axis(self, method: str, ndim: int) -> int | None:

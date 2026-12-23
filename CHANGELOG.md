@@ -210,7 +210,8 @@ The migration guide for code written against 2.x is
   reaches the last bin's cell of one-sided coefficients passed directly is
   refused: they do not record their FFT length, and that cell holds twice the
   power for an even length (the Nyquist bin) that it holds for an odd one.
-  Bins that are not evenly spaced are not an FFT's and are integrated.
+  Bins whose spacing rules an FFT out (a wavelet transform's log-spaced
+  frequencies) are integrated.
 - `Connectivity.jackknife(..., keep_replicates=True)` returns the
   leave-one-out replicates as `JackknifeResult.replicates`,
   `(n_replicates, *estimate.shape)`, untransformed, for an interval on any
