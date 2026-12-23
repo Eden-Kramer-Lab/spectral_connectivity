@@ -31,7 +31,7 @@ from spectral_connectivity import (
     Multitaper,
     list_measures,
 )
-from spectral_connectivity.statistics import coherence_significance_pvalue
+from spectral_connectivity.statistics import coherence_significance_p_value
 from tests._artifact_helpers import quietly, without_noisy_diagonal
 from tests._backend_helpers import ON_GPU, to_host
 from tests._mne_helpers import MNE_TRANSFORMS, mne_epochs, mne_tapers
@@ -515,7 +515,7 @@ def test_coherence_pvalues_follow_the_exact_null_at_each_kept_count(
     connectivity = independent_replicates
     coherency = connectivity.coherency()[:, NULL_FREQUENCIES, 0, 1]
     counts = connectivity.n_valid_observations[:, NULL_FREQUENCIES]
-    p_values = coherence_significance_pvalue(coherency, counts)
+    p_values = coherence_significance_p_value(coherency, counts)
     rejected = p_values < alpha
     limit = 5 * np.sqrt(alpha * (1 - alpha) / rejected.size)
     assert abs(rejected.mean() - alpha) < limit, (rejected.mean(), limit)
@@ -525,7 +525,7 @@ def test_coherence_pvalues_follow_the_exact_null_at_each_kept_count(
     assert abs(rejected[fewest].mean() - alpha) < fewest_limit
     # With the raw count the test over-rejects by several limits (measured
     # 5.6 at alpha = 0.5, more at smaller alpha).
-    raw = coherence_significance_pvalue(coherency, connectivity.n_observations) < alpha
+    raw = coherence_significance_p_value(coherency, connectivity.n_observations) < alpha
     assert raw.mean() - alpha > 4 * limit
 
 
@@ -606,6 +606,6 @@ def test_the_documented_pvalue_recipe_handles_a_window_that_keeps_no_trial():
         coherency = connectivity.coherency()
     counts = connectivity.n_valid_observations
     assert counts[:, 0].tolist() == [20, 20, 0, 20]
-    p_values = coherence_significance_pvalue(coherency, counts[..., np.newaxis, np.newaxis])
+    p_values = coherence_significance_p_value(coherency, counts[..., np.newaxis, np.newaxis])
     assert np.isnan(p_values[2]).all()
     assert np.isfinite(p_values[[0, 1, 3]][..., 0, 1]).all()

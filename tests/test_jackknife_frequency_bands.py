@@ -383,10 +383,10 @@ def test_replicates_are_kept_only_when_asked_for(time_series):
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"frequency_reduction": "bogus"}, "must be either 'mean' or 'integral'"),
+        ({"frequency_reduction": "bogus"}, "must be 'mean' or 'integral'"),
         (
             {"frequency_reduction": "bogus", "frequency_bands": _BANDS},
-            "must be either 'mean' or 'integral'",
+            "must be 'mean' or 'integral'",
         ),
         ({"frequency_reduction": "integral"}, "but frequency_bands is None"),
     ],
@@ -2734,8 +2734,7 @@ def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_serie
     """``MorletWavelet`` is one-sided and records its sampling rate, so its
     last frequency is known not to be the Nyquist bin and a band reaching it
     is integrated, as the wrapper integrates it. The same coefficients passed
-    directly, or coefficients on another grid assigned afterwards, record no
-    rate, and the band is refused."""
+    directly record no rate, and the band is refused."""
     frequencies = np.arange(10.0, 41.0, 2.0)
     morlet = MorletWavelet(
         time_series[:200, :, :1],
@@ -2759,16 +2758,13 @@ def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_serie
     result = quietly(connectivity.jackknife, "power", **kwargs)
     np.testing.assert_array_equal(result.estimate, labeled.values)
 
-    refused = "band 'top': .*one-sided coefficients record no Nyquist"
     direct = Connectivity(
         to_host(morlet.fft()), frequencies=frequencies, time=morlet.time, is_one_sided=True
     )
-    with pytest.raises(ValueError, match=refused):
+    with pytest.raises(
+        ValueError, match=r"band 'top': .*one-sided coefficients record no Nyquist"
+    ):
         direct.jackknife("power", **kwargs)
-    with pytest.warns(UserWarning, match="changed the FFT/time geometry"):
-        connectivity.fourier_coefficients = to_host(morlet.fft())[..., ::2, :]
-    with pytest.raises(ValueError, match=refused):
-        connectivity.jackknife("power", **{**kwargs, "frequency_bands": {"top": (0.4, 0.5)}})
 
 
 def test_band_means_of_one_sided_coefficients_reach_the_last_bin():

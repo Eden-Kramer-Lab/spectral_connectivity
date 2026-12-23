@@ -15,7 +15,7 @@ from spectral_connectivity.statistics import (
     coherence_bias,
     coherence_fisher_z_transform,
     coherence_rate_adjustment,
-    coherence_significance_pvalue,
+    coherence_significance_p_value,
     get_normal_distribution_p_values,
     jackknife_confidence_interval,
     power_bias,
@@ -444,7 +444,7 @@ def test_Benjamini_Hochberg_out_of_range_error_names_values(p_values, n_outside)
         Benjamini_Hochberg_procedure(np.array(p_values), alpha=0.05)
     message = str(excinfo.value)
     assert f"{n_outside} value(s) outside" in message
-    assert "coherence_significance_pvalue" in message  # keeps the domain hint
+    assert "coherence_significance_p_value" in message  # keeps the domain hint
 
 
 def test_Benjamini_Hochberg_missing_scipy_raises_clear_error(monkeypatch):
@@ -523,7 +523,7 @@ def test_coherence_fisher_z_transform_one_sample_matches_analytic():
     assert np.allclose(coherence_fisher_z_transform(coh, n_obs), expected)
 
 
-def test_coherence_significance_pvalue_is_well_calibrated():
+def test_coherence_significance_p_value_is_well_calibrated():
     """Under the null (zero true coherence) the test rejects at ~the nominal rate.
 
     The Fisher one-sample transform is badly miscalibrated at the zero boundary
@@ -541,7 +541,7 @@ def test_coherence_significance_pvalue_is_well_calibrated():
         coherency = cross / np.sqrt(
             (np.abs(x) ** 2).mean(axis=1) * (np.abs(y) ** 2).mean(axis=1)
         )
-        rejection_rate = np.mean(coherence_significance_pvalue(coherency, n_obs) <= alpha)
+        rejection_rate = np.mean(coherence_significance_p_value(coherency, n_obs) <= alpha)
         assert np.isclose(rejection_rate, alpha, atol=0.01)
 
 
@@ -550,7 +550,7 @@ def _rate_and_limit(hits, expected_rate):
     return hits.mean(), 5 * np.sqrt(expected_rate * (1 - expected_rate) / hits.size)
 
 
-def test_coherence_significance_pvalue_is_calibrated_for_real_valued_coefficients():
+def test_coherence_significance_p_value_is_calibrated_for_real_valued_coefficients():
     """At a real signal's 0 Hz and Nyquist bins the coefficients are real, and
     the squared coherence of five real observations follows Beta(1/2, 2), not
     Beta(1, 4). The complex null rejected 10% of independent pairs there at a
@@ -563,8 +563,8 @@ def test_coherence_significance_pvalue_is_calibrated_for_real_valued_coefficient
     y = rng.standard_normal((n_rep, n_obs))
     coherency = (x * y).mean(axis=1) / np.sqrt((x**2).mean(axis=1) * (y**2).mean(axis=1))
 
-    real_null = coherence_significance_pvalue(coherency, n_obs, real_valued=True) <= alpha
-    complex_null = coherence_significance_pvalue(coherency, n_obs) <= alpha
+    real_null = coherence_significance_p_value(coherency, n_obs, real_valued=True) <= alpha
+    complex_null = coherence_significance_p_value(coherency, n_obs) <= alpha
 
     rate, limit = _rate_and_limit(real_null, alpha)
     assert abs(rate - alpha) < limit
@@ -577,15 +577,15 @@ def test_coherence_significance_pvalue_is_calibrated_for_real_valued_coefficient
     assert abs(complex_rate - complex_rate_exact) < complex_limit
     assert complex_rate_exact - alpha > 10 * limit
     # A mask applies the real null only where it is set.
-    mixed = coherence_significance_pvalue(
+    mixed = coherence_significance_p_value(
         coherency[:4], n_obs, real_valued=np.array([True, False, True, False])
     )
     np.testing.assert_array_equal(
         mixed,
         np.where(
             [True, False, True, False],
-            coherence_significance_pvalue(coherency[:4], n_obs, real_valued=True),
-            coherence_significance_pvalue(coherency[:4], n_obs),
+            coherence_significance_p_value(coherency[:4], n_obs, real_valued=True),
+            coherence_significance_p_value(coherency[:4], n_obs),
         ),
     )
 
@@ -641,7 +641,7 @@ def test_real_valued_must_be_a_boolean_mask_that_fits_the_estimates(real_valued,
     failed inside NumPy without naming the argument."""
     estimates = np.array([0.5, 0.5])
     calls = [
-        lambda: coherence_significance_pvalue(estimates, 5, real_valued=real_valued),
+        lambda: coherence_significance_p_value(estimates, 5, real_valued=real_valued),
         lambda: power_confidence_intervals(5, estimates, 0.95, real_valued=real_valued),
         lambda: power_fisher_z_transform(estimates, 5, real_valued=real_valued),
     ]
@@ -671,15 +671,15 @@ def test_power_confidence_intervals_cover_real_valued_bins():
     assert 0.95 - complex_coverage > 20 * limit
 
 
-def test_coherence_significance_pvalue_matches_beta_null():
+def test_coherence_significance_p_value_matches_beta_null():
     """p-value equals (1 - |C|^2)^(n-1)."""
     coherency = np.array([0.0 + 0j, 0.3 + 0.1j, 0.9 + 0j])
     n_obs = 12
     expected = (1 - np.clip(np.abs(coherency) ** 2, 0, 1)) ** (n_obs - 1)
-    assert np.allclose(coherence_significance_pvalue(coherency, n_obs), expected)
+    assert np.allclose(coherence_significance_p_value(coherency, n_obs), expected)
     # Zero coherence -> p-value of 1 (never significant); high coherence -> small p.
-    assert coherence_significance_pvalue(np.array([0.0 + 0j]), n_obs)[0] == 1.0
-    assert coherence_significance_pvalue(np.array([0.95 + 0j]), n_obs)[0] < 0.05
+    assert coherence_significance_p_value(np.array([0.0 + 0j]), n_obs)[0] == 1.0
+    assert coherence_significance_p_value(np.array([0.95 + 0j]), n_obs)[0] < 0.05
 
 
 def test_coherence_rate_adjustment_valid_inputs():
@@ -1176,13 +1176,13 @@ def test_coherence_rate_adjustment_negative_power_is_masked():
 
 
 @pytest.mark.parametrize("bad_n_obs", [0, 1])
-def test_coherence_significance_pvalue_rejects_small_n_observations(bad_n_obs):
+def test_coherence_significance_p_value_rejects_small_n_observations(bad_n_obs):
     """n_observations < 2 would give values outside [0, 1]; must raise."""
     with pytest.raises(
         ValueError,
         match=r"n_observations must be a finite integer >= 2, got .*needs at least 2",
     ):
-        coherence_significance_pvalue(np.array([0.5 + 0j]), bad_n_obs)
+        coherence_significance_p_value(np.array([0.5 + 0j]), bad_n_obs)
 
 
 @pytest.mark.parametrize(
@@ -1199,7 +1199,7 @@ def test_coherence_significance_pvalue_rejects_small_n_observations(bad_n_obs):
 )
 def test_bias_and_variance_helpers_reject_invalid_n_observations(function, minimum, bad_n_obs):
     """coherence_bias(0) returned -0.5 and power_bias(0) and power_variance(0)
-    the digamma and trigamma poles; like coherence_significance_pvalue, they
+    the digamma and trigamma poles; like coherence_significance_p_value, they
     raise for a count the formula cannot use and say what to pass."""
     with pytest.raises(
         ValueError,
@@ -1287,10 +1287,10 @@ def test_coherence_rate_adjustment_rejects_nonfinite_rate(bad_rate):
 
 
 @pytest.mark.parametrize("bad_n_obs", [np.nan, np.inf, 2.5])
-def test_coherence_significance_pvalue_rejects_nonfinite_or_noninteger(bad_n_obs):
+def test_coherence_significance_p_value_rejects_nonfinite_or_noninteger(bad_n_obs):
     """Non-finite or non-integer observation counts must raise, not give NaN."""
     with pytest.raises(ValueError, match="finite integer >= 2"):
-        coherence_significance_pvalue(np.array([0.5 + 0j]), bad_n_obs)
+        coherence_significance_p_value(np.array([0.5 + 0j]), bad_n_obs)
 
 
 @pytest.mark.parametrize("bad_n_obs", [np.nan, np.inf, 2.5])
@@ -1338,8 +1338,8 @@ _COUNT_ARGUMENTS = {
     "coherence_bias": (coherence_bias, "n_observations", 2, False),
     "power_bias": (power_bias, "n_observations", 1, False),
     "power_variance": (power_variance, "n_observations", 1, False),
-    "coherence_significance_pvalue": (
-        lambda n: coherence_significance_pvalue(_COHERENCY, n),
+    "coherence_significance_p_value": (
+        lambda n: coherence_significance_p_value(_COHERENCY, n),
         "n_observations",
         2,
         False,
@@ -1397,7 +1397,7 @@ def test_every_count_argument_rejects_a_bad_count_alike(
         ValueError,
         match="^"
         + re.escape(f"{name} must be a finite integer {accepted}, got {bad_count!r}.")
-        # coherence_significance_pvalue also names n_valid_observations.
+        # coherence_significance_p_value also names n_valid_observations.
         + r".*Connectivity\.n_observations\b",
     ):
         call(bad_count)
@@ -1440,32 +1440,32 @@ def test_fisher_z_transforms_take_one_second_count_per_estimate(function, first,
 
 
 @pytest.mark.parametrize("real_valued", [False, np.array([False, True])])
-def test_coherence_significance_pvalue_takes_one_count_per_estimate(real_valued):
+def test_coherence_significance_p_value_takes_one_count_per_estimate(real_valued):
     """An array of counts is read entry by entry, in the complex and the real
     null alike, as the scalar calls read it."""
     counts = np.array([5, 9])
-    result = coherence_significance_pvalue(_COHERENCY, counts, real_valued=real_valued)
+    result = coherence_significance_p_value(_COHERENCY, counts, real_valued=real_valued)
     is_real = np.broadcast_to(real_valued, counts.shape)
     expected = [
-        coherence_significance_pvalue(_COHERENCY[index], counts[index], real_valued=real)
+        coherence_significance_p_value(_COHERENCY[index], counts[index], real_valued=real)
         for index, real in enumerate(is_real)
     ]
     np.testing.assert_array_equal(result, expected)
 
 
 @pytest.mark.parametrize("real_valued", [False, True])
-def test_coherence_significance_pvalue_is_nan_where_an_array_count_is_below_two(real_valued):
+def test_coherence_significance_p_value_is_nan_where_an_array_count_is_below_two(real_valued):
     """A bin keeping 0 or 1 observations has no test: NaN there, as in the
     measures, and the other bins are tested as on their own. One count below 2
-    still raises (test_coherence_significance_pvalue_rejects_small_n_observations)."""
+    still raises (test_coherence_significance_p_value_rejects_small_n_observations)."""
     coherency = np.array([0.6, 1.0, np.nan + 0j, 0.6])
     counts = np.array([5, 1, 0, 2])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        result = coherence_significance_pvalue(coherency, counts, real_valued=real_valued)
+        result = coherence_significance_p_value(coherency, counts, real_valued=real_valued)
     assert np.isnan(result[[1, 2]]).all()
     for index in (0, 3):
-        assert result[index] == coherence_significance_pvalue(
+        assert result[index] == coherence_significance_p_value(
             coherency[index], counts[index], real_valued=real_valued
         )
 
@@ -1519,9 +1519,9 @@ def test_statistics_take_n_valid_observations_where_a_window_keeps_too_few():
         coherency = connectivity.coherency()[..., 0, 1]
     power = connectivity.power(one_sided=True)[..., 0]
     calls = {
-        "coherence_significance_pvalue": (
+        "coherence_significance_p_value": (
             2,
-            lambda n, c, _: coherence_significance_pvalue(c, n),
+            lambda n, c, _: coherence_significance_p_value(c, n),
         ),
         "coherence_fisher_z_transform": (
             2,
@@ -1549,9 +1549,9 @@ def test_statistics_take_n_valid_observations_where_a_window_keeps_too_few():
             np.testing.assert_allclose(result[window], expected, rtol=1e-14, err_msg=name)
 
 
-def test_coherence_significance_pvalue_rejects_counts_that_do_not_broadcast():
+def test_coherence_significance_p_value_rejects_counts_that_do_not_broadcast():
     with pytest.raises(ValueError, match=r"n_observations has shape \(3,\)"):
-        coherence_significance_pvalue(_COHERENCY, np.array([5, 6, 7]))
+        coherence_significance_p_value(_COHERENCY, np.array([5, 6, 7]))
 
 
 @pytest.mark.parametrize("bad_power", [-1.0, np.nan, np.inf])

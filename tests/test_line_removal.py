@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from spectral_connectivity import Connectivity, Multitaper, multitaper_connectivity
-from spectral_connectivity.statistics import coherence_significance_pvalue
+from spectral_connectivity.statistics import coherence_significance_p_value
 from tests._backend_helpers import to_host
 
 _SAMPLING_FREQUENCY = 1000.0
@@ -349,8 +349,8 @@ def test_coherence_tests_count_one_taper_fewer_per_trial_near_a_removed_line():
     near = np.abs(connectivity.frequencies - 60.0) < 3.5  # within W = 4 Hz
     coherency = connectivity.coherency()[:, near, 0, 1]
     standard_error = np.sqrt(level * (1 - level) / coherency.size)
-    counted = coherence_significance_pvalue(coherency, connectivity.n_observations)
-    corrected = coherence_significance_pvalue(
+    counted = coherence_significance_p_value(coherency, connectivity.n_observations)
+    corrected = coherence_significance_p_value(
         coherency, connectivity.n_observations - n_trials
     )
     assert np.mean(counted < level) - level > 5 * standard_error

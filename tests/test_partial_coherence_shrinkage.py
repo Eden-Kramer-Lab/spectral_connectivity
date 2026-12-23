@@ -66,7 +66,7 @@ def _var_replicates(model, n_signals, n_observations, n_replicates, seed=0):
     _, _, spectrum = _analytic_var(coefficients, np.eye(n_signals), 32)
     spectrum = spectrum[_FREQUENCY_BINS]
     observations = _gaussian_coefficients(spectrum, n_replicates, n_observations, seed=seed)
-    return Connectivity(observations, is_one_sided=True), spectrum
+    return Connectivity(observations, is_one_sided=True, frequencies=_FREQUENCY_BINS), spectrum
 
 
 def _squared_error(estimate, truth):
@@ -235,9 +235,11 @@ def test_auto_intensity_is_nan_where_partial_coherence_is_undefined():
     coefficients[0, 2, 1, 2, 0] = np.nan  # one NaN coefficient at frequency 2
     with_dead_signals = np.concatenate([coefficients, np.zeros_like(coefficients)], axis=-1)
     with pytest.warns(UserWarning, match="NaN or Inf"):
-        connectivity = Connectivity(coefficients, is_one_sided=True)
+        connectivity = Connectivity(coefficients, is_one_sided=True, frequencies=np.arange(4))
     with pytest.warns(UserWarning, match="NaN or Inf"):
-        dead_signals = Connectivity(with_dead_signals, is_one_sided=True)
+        dead_signals = Connectivity(
+            with_dead_signals, is_one_sided=True, frequencies=np.arange(4)
+        )
     intensity = connectivity.partial_coherence_shrinkage()
     assert np.isnan(intensity[0, [1, 2]]).all()
     assert np.isfinite(intensity[0, [0, 3]]).all()

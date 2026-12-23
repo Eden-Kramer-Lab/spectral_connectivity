@@ -24,7 +24,7 @@ from spectral_connectivity import (
     ShortTimeFourierTransform,
     multitaper_connectivity,
 )
-from spectral_connectivity.statistics import coherence_significance_pvalue
+from spectral_connectivity.statistics import coherence_significance_p_value
 from spectral_connectivity.transforms import (
     _detrend_valid_samples,
     _missing_data_slepian_tapers,
@@ -715,10 +715,10 @@ def test_coherence_test_keeps_its_size(white_noise):
     connectivity = white_noise["missing_data_tapers"]
     coherency = connectivity.coherency()[:, MC_FREQUENCIES, 0, 1]
     counts = connectivity.n_valid_observations[:, MC_FREQUENCIES]
-    rejected = coherence_significance_pvalue(coherency, counts) < 0.05
+    rejected = coherence_significance_p_value(coherency, counts) < 0.05
     limit = 5 * np.sqrt(0.05 * 0.95 / rejected.size)
     assert abs(rejected.mean() - 0.05) < limit, (rejected.mean(), limit)
-    raw = coherence_significance_pvalue(coherency, connectivity.n_observations) < 0.05
+    raw = coherence_significance_p_value(coherency, connectivity.n_observations) < 0.05
     assert raw.mean() - 0.05 > 3 * limit, raw.mean()
 
 

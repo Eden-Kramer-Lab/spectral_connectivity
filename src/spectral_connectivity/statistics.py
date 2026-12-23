@@ -38,7 +38,7 @@ __all__ = [
     "coherence_bias",
     "coherence_fisher_z_transform",
     "coherence_rate_adjustment",
-    "coherence_significance_pvalue",
+    "coherence_significance_p_value",
     "get_normal_distribution_p_values",
     "jackknife_confidence_interval",
     "power_bias",
@@ -191,7 +191,7 @@ class JackknifeResult:
     leave_out_unit: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class SurrogateTestResult:
     """Monte Carlo surrogate test of a connectivity measure.
 
@@ -199,7 +199,10 @@ class SurrogateTestResult:
     ``p_value`` and ``fwer_p_value`` have the shape of the measure, e.g.
     ``(n_time, n_nonnegative_frequencies, n_signals, n_signals)`` for a
     pairwise connectivity measure. An element is tested unless it is on the
-    diagonal (a signal with itself), its estimate is not finite, or its
+    diagonal (a signal with itself), its estimate is not finite,
+    ``observation_weights`` leave its bin fewer than 2 independent units
+    (trials and averaged non-overlapping time windows, for
+    ``kind="phase_rotation"`` and ``kind="conjugation"``), or its
     frequency is within ``half_bandwidth`` of 0 Hz or Nyquist (for
     ``kind="phase_rotation"``) or its coefficients are real, which
     conjugation leaves unchanged (for ``kind="conjugation"``: the
@@ -604,7 +607,7 @@ def jackknife_confidence_interval(
     observations do not help. (An estimate of exactly 0, which requires an
     exactly cancelling cross-spectrum, gets a standard error of 0, since the
     delta-method derivative vanishes there.) To test for nonzero coherence use
-    the exact zero-coherence null, :func:`coherence_significance_pvalue`.
+    the exact zero-coherence null, :func:`coherence_significance_p_value`.
     ``"circular"`` intervals under-cover when the phase is poorly determined
     (77-88% coverage at a true ``|coherence|`` of 0.1). See
     :meth:`spectral_connectivity.connectivity.Connectivity.jackknife` for the
@@ -958,7 +961,7 @@ def Benjamini_Hochberg_procedure(
                 f"got {out_of_range.size} value(s) outside that range "
                 f"(min={out_of_range.min():.3g}, max={out_of_range.max():.3g}). "
                 "If these came from a connectivity measure, pass p-values (e.g. "
-                "from coherence_significance_pvalue), not coherence magnitudes or "
+                "from coherence_significance_p_value), not coherence magnitudes or "
                 "correlations."
             )
             raise ValueError(msg) from exc
@@ -1246,9 +1249,9 @@ def coherence_fisher_z_transform(
     >>> diff_z = coherence_fisher_z_transform(coh1, 100, coh2, 120)
     >>>
     >>> # To test a single coherence against ZERO, use the exact null instead:
-    >>> from spectral_connectivity.statistics import coherence_significance_pvalue
+    >>> from spectral_connectivity.statistics import coherence_significance_p_value
     >>> coherence = np.array([0.1 + 0.05j, 0.3 + 0.2j, 0.8 + 0.1j])
-    >>> p_values = coherence_significance_pvalue(coherence, n_observations=100)
+    >>> p_values = coherence_significance_p_value(coherence, n_observations=100)
 
     Notes
     -----
@@ -1257,7 +1260,7 @@ def coherence_fisher_z_transform(
 
     The Fisher approximation is derived around a non-zero operating point. To
     test a single coherence against **zero** coherence, prefer
-    :func:`coherence_significance_pvalue`, which uses the exact null
+    :func:`coherence_significance_p_value`, which uses the exact null
     distribution; the Fisher one-sample form (the ``coherency2=0, n_obs2=0``
     default) is miscalibrated at that boundary and over-rejects the null.
 
@@ -1267,7 +1270,7 @@ def coherence_fisher_z_transform(
     this test is not calibrated: comparing two equal coherences it rejected
     9-18% at a nominal 5% in simulation (8-40 observations). Leave those bins
     out, or test each against zero with
-    ``coherence_significance_pvalue(..., real_valued=True)``.
+    ``coherence_significance_p_value(..., real_valued=True)``.
     """
     # coherence_bias evaluates 1 / (2 * (n_obs - 1)); n_obs == 1 divides by zero,
     # and non-finite/fractional counts give NaN with a runtime warning. Checked
@@ -1401,7 +1404,7 @@ def _validated_real_valued(
     return mask
 
 
-def coherence_significance_pvalue(
+def coherence_significance_p_value(
     coherency: NDArray[np.complexfloating],
     n_observations: int | NDArray[np.integer],
     *,
@@ -1472,7 +1475,7 @@ def coherence_significance_pvalue(
     --------
     >>> import numpy as np
     >>> coherency = np.array([0.6, 0.6])
-    >>> p_values = coherence_significance_pvalue(
+    >>> p_values = coherence_significance_p_value(
     ...     coherency, n_observations=5, real_valued=np.array([False, True])
     ... )
     >>> np.round(p_values, 3).tolist()  # (1 - 0.36)**4, and the real null
@@ -1496,7 +1499,7 @@ def coherence_significance_pvalue(
     (4, 126, 2, 2)
     >>> connectivity.n_observations  # 10 trials x 5 tapers
     50
-    >>> p_values = coherence_significance_pvalue(
+    >>> p_values = coherence_significance_p_value(
     ...     coherency,
     ...     connectivity.n_observations,
     ...     # (n_frequencies,) -> (n_frequencies, 1, 1): broadcasts over time windows and pairs

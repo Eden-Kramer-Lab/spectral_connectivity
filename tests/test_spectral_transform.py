@@ -135,23 +135,26 @@ def test_optional_capability_attributes_are_honored(coefficients):
     assert connectivity.observations_are_time_segments is True
 
 
-@pytest.mark.parametrize("one_sided", [False, True])
-def test_missing_frequencies_and_time_get_normalized_defaults(coefficients, one_sided):
+def test_missing_frequencies_and_time_get_normalized_defaults(coefficients):
     """``frequencies = None`` gives normalized frequencies (cycles per sample)
     and ``time = None`` the window indices, as the protocol documents."""
     transform = _MinimalTransform(coefficients, None)
     transform.time = None
-    transform.is_one_sided = one_sided
 
     connectivity = Connectivity.from_transform(transform)
 
-    expected = (
-        np.linspace(0.0, 0.5, N_FFT_SAMPLES) if one_sided else np.fft.fftfreq(N_FFT_SAMPLES)
-    )
-    np.testing.assert_array_equal(connectivity.all_frequencies, expected)
+    np.testing.assert_array_equal(connectivity.all_frequencies, np.fft.fftfreq(N_FFT_SAMPLES))
     np.testing.assert_array_equal(connectivity.time, np.arange(N_TIME_WINDOWS))
     off_diagonal = ~np.eye(N_SIGNALS, dtype=bool)
     assert np.isfinite(connectivity.magnitude_squared_coherence()[..., off_diagonal]).all()
+
+
+def test_one_sided_transform_without_frequencies_is_refused(coefficients):
+    """The number of bins does not give a one-sided grid."""
+    transform = _MinimalTransform(coefficients, None)
+    transform.is_one_sided = True
+    with pytest.raises(ValueError, match=r"One-sided coefficients .* need frequencies"):
+        Connectivity.from_transform(transform)
 
 
 def test_from_transform_forwards_dtype_and_wilson_options():

@@ -395,7 +395,9 @@ def test_conjugation_leaves_0_hz_and_nyquist_untested(n_fft, is_one_sided):
     if is_one_sided:
         # (n_fft, trial, signal) -> (time window, trial, taper, frequency, signal)
         coefficients = np.fft.rfft(time_series, axis=0).transpose(1, 0, 2)[None, :, None]
-        connectivity = Connectivity(coefficients, is_one_sided=True)
+        connectivity = Connectivity(
+            coefficients, is_one_sided=True, frequencies=np.fft.rfftfreq(n_fft)
+        )
     else:
         multitaper = Multitaper(
             time_series, sampling_frequency=n_fft, time_halfbandwidth_product=1
@@ -708,7 +710,9 @@ def test_single_unit_refusal_for_one_morlet_trial_names_only_its_remedies():
 
 def test_phase_rotation_refuses_one_sided_coefficients():
     rng = np.random.default_rng(13)
-    connectivity = Connectivity(_coefficients(rng, (1, 4, 3, 9, 2)), is_one_sided=True)
+    connectivity = Connectivity(
+        _coefficients(rng, (1, 4, 3, 9, 2)), is_one_sided=True, frequencies=np.arange(9)
+    )
     with pytest.raises(ValueError, match="needs two-sided coefficients"):
         connectivity.surrogate_test(
             "magnitude_squared_coherence", kind="phase_rotation", half_bandwidth=0.05
@@ -1073,8 +1077,7 @@ def test_observation_weights_single_unit_band_summed_measure():
 
 def test_few_distinct_conjugations_warn_for_the_bin_with_fewest_units():
     """A window keeping 2 of 10 trials allows 2 distinct conjugations, so it
-    sets the coarseness warning even though the other window keeps 10, and the
-    warning says such bins can dominate the family maximum."""
+    sets the coarseness warning even though the other window keeps 10."""
     rng = np.random.default_rng(16)
     coefficients = _coefficients(rng, (2, 10, 3, 16, 2))
     weights = np.ones((2, 10, 3, 16, 1))
@@ -1088,8 +1091,6 @@ def test_few_distinct_conjugations_warn_for_the_bin_with_fewest_units():
         )
     (message,) = [str(w.message) for w in record if "distinct surrogates" in str(w.message)]
     assert "only 2 independent units (trials and averaged non-overlapping" in message
-    assert "dominate the family maximum" in message
-    assert "fwer_axis=(1, 2, 3)" in message
     assert np.isfinite(result.p_value[0, 1:-1, 0, 1]).all()
 
 
@@ -1114,3 +1115,215 @@ def test_surrogates_do_not_repeat_the_single_observation_warning():
         sum("observation_weights leave fewer than 2 independent" in m for m in messages) == 1
     )
     assert np.isnan(result.p_value[0]).all()
+
+
+def _weights_keeping_two_units(uneven_axis):
+    """Weights of 2 windows, 10 trials, 3 tapers and 16 frequencies that leave
+    the first window, trial, or 4 frequencies 2 units and the others more."""
+    weights = np.ones((2, 10, 3, 16, 1))
+    if uneven_axis == "time":
+        weights[0, 2:] = 0.0
+    elif uneven_axis == "trial":
+        weights = np.ones((10, 2, 3, 16, 1))
+        weights[2:, 0] = 0.0
+    else:
+        weights[:, 2:, :, 3:7] = 0.0
+        if uneven_axis == "frequency, windows averaged":
+            weights[1, :, :, 3:7] = 0.0
+    return weights
+
+
+def _few_conjugations_message(connectivity, measure, **kwargs):
+    with pytest.warns(UserWarning, match="distinct surrogates") as record:
+        result = connectivity.surrogate_test(
+            measure, kind="conjugation", n_surrogates=19, random_state=0, **kwargs
+        )
+    (message,) = [str(w.message) for w in record if "distinct surrogates" in str(w.message)]
+    return message, result
+
+
+@pytest.mark.parametrize(
+    ("measure", "expectation_type", "axes"),
+    [
+        ("imaginary_coherence", "trials_tapers", (1, 2, 3)),
+        ("imaginary_coherence", "trials", (1, 2, 3, 4)),
+        ("phase_slope_index", "trials_tapers", (1, 2)),
+    ],
+)
+def test_few_conjugations_advice_makes_each_window_a_family(measure, expectation_type, axes):
+    """The suggested fwer_axis fits the measure's axes, gives one family per
+    time window, and is not suggested again once it is used."""
+    rng = np.random.default_rng(18)
+    connectivity = Connectivity(
+        _coefficients(rng, (2, 10, 3, 16, 2)),
+        observation_weights=_weights_keeping_two_units("time"),
+        expectation_type=expectation_type,
+    )
+    message, _ = _few_conjugations_message(connectivity, measure)
+    assert "dominate the family maximum" in message
+    assert f"fwer_axis={axes} separates the time windows" in message
+
+    message, result = _few_conjugations_message(connectivity, measure, fwer_axis=axes)
+    assert result.null_maxima.shape == (19, 2)
+    assert "only 2**1 = 2 distinct surrogates" in message
+    assert "dominate the family maximum" not in message
+    assert "fwer_axis" not in message
+
+
+@pytest.mark.parametrize(
+    ("uneven_axis", "expectation_type"),
+    [
+        ("frequency", "trials_tapers"),
+        ("frequency, windows averaged", "time_trials_tapers"),
+        ("trial", "time_tapers"),
+    ],
+)
+def test_few_conjugations_advice_is_omitted_where_windows_do_not_differ(
+    uneven_axis, expectation_type
+):
+    """Separating the time windows cannot help where the units differ between
+    frequencies or trials, or where the windows are averaged."""
+    rng = np.random.default_rng(19)
+    weights = _weights_keeping_two_units(uneven_axis)
+    connectivity = Connectivity(
+        _coefficients(rng, (*weights.shape[:-1], 2)),
+        observation_weights=weights,
+        expectation_type=expectation_type,
+        time_bins_are_disjoint=True,
+    )
+    message, _ = _few_conjugations_message(connectivity, "imaginary_coherence")
+    assert "only 2 independent units" in message
+    assert "dominate the family maximum" in message
+    assert "fwer_axis" not in message
+
+
+class _WithUnregisteredMeasure(Connectivity):
+    def my_measure(self):
+        return self.imaginary_coherence()
+
+
+@pytest.mark.parametrize(
+    ("connectivity_class", "measure", "fwer_axis", "advice"),
+    [
+        # The caller's own split by frequency stays: only time is taken out.
+        (Connectivity, "imaginary_coherence", (0, 2, 3), "fwer_axis=(2, 3) separates"),
+        # One family per frequency and pair: without time, nothing is left.
+        (Connectivity, "imaginary_coherence", (0,), None),
+        # The axes of a measure outside the registry are unknown.
+        (_WithUnregisteredMeasure, "my_measure", None, None),
+    ],
+)
+def test_few_conjugations_advice_follows_the_family_and_the_measure(
+    connectivity_class, measure, fwer_axis, advice
+):
+    connectivity = connectivity_class(
+        _coefficients(np.random.default_rng(22), (2, 10, 3, 16, 2)),
+        observation_weights=_weights_keeping_two_units("time"),
+    )
+    kwargs = {} if fwer_axis is None else {"fwer_axis": fwer_axis}
+    message, _ = _few_conjugations_message(connectivity, measure, **kwargs)
+    assert "dominate the family maximum" in message
+    if advice is None:
+        assert "fwer_axis" not in message
+    else:
+        assert advice in message
+
+
+def test_few_conjugations_advice_is_omitted_where_a_window_stays_uneven():
+    """Separate windows do not help if one of them mixes 2-trial bins with
+    others."""
+    weights = np.ones((2, 10, 3, 16, 1))
+    weights[0, 2:, :, 3:7] = 0.0
+    connectivity = Connectivity(
+        _coefficients(np.random.default_rng(23), (2, 10, 3, 16, 2)),
+        observation_weights=weights,
+    )
+    message, _ = _few_conjugations_message(connectivity, "imaginary_coherence")
+    assert "dominate the family maximum" in message
+    assert "fwer_axis" not in message
+
+
+def test_untested_window_does_not_count_as_uneven():
+    """A single-trial window is in no family, so the 2-trial windows left are
+    even: no bin dominates another."""
+    weights = np.ones((3, 10, 3, 16, 1))
+    weights[0, 1:] = 0.0
+    weights[1:, 2:] = 0.0
+    connectivity = Connectivity(
+        _coefficients(np.random.default_rng(24), (3, 10, 3, 16, 2)),
+        observation_weights=weights,
+    )
+    with pytest.warns(UserWarning, match="leave fewer than 2 independent"):
+        message, _ = _few_conjugations_message(connectivity, "imaginary_coherence")
+    assert "dominate the family maximum" not in message
+    assert "in some tested bins" not in message
+
+
+def test_few_conjugations_advice_ignores_unevenness_among_well_sampled_bins():
+    """Only a family holding a bin with too few conjugations can be dominated by
+    it: window 0 keeps 2 trials throughout and window 1 keeps 10 or 20, enough
+    for 19 surrogates everywhere, so separating the windows is the remedy and,
+    once followed, nothing is said to dominate."""
+    rng = np.random.default_rng(21)
+    weights = np.ones((2, 20, 3, 16, 1))
+    weights[0, 2:] = 0.0
+    weights[1, 10:, :, 3:6] = 0.0
+    connectivity = Connectivity(
+        _coefficients(rng, (2, 20, 3, 16, 2)), observation_weights=weights
+    )
+    message, _ = _few_conjugations_message(connectivity, "imaginary_coherence")
+    assert "dominate the family maximum" in message
+    assert "fwer_axis=(1, 2, 3) separates the time windows" in message
+    message, _ = _few_conjugations_message(
+        connectivity, "imaginary_coherence", fwer_axis=(1, 2, 3)
+    )
+    assert "only 2 independent units" in message
+    assert "dominate the family maximum" not in message
+
+
+def test_untested_bin_count_includes_bins_without_units():
+    """The warning about bins with fewer than 2 units counts those with none,
+    and not those with 2, which rotation tests."""
+    rng = np.random.default_rng(20)
+    weights = np.ones((3, 6, 3, 16, 1))
+    weights[0] = 0.0
+    weights[1, 1:] = 0.0
+    weights[2, 2:] = 0.0
+    connectivity = Connectivity(
+        _coefficients(rng, (3, 6, 3, 16, 2)),
+        observation_weights=weights,
+        half_bandwidth=0.05,
+    )
+    n_frequencies = 9  # 0 Hz to Nyquist of 16 bins
+    with pytest.warns(
+        UserWarning, match=f"in {2 * n_frequencies} of {3 * n_frequencies} bins"
+    ):
+        result = connectivity.surrogate_test(
+            "magnitude_squared_coherence",
+            kind="phase_rotation",
+            n_surrogates=5,
+            random_state=0,
+        )
+    assert np.isnan(result.p_value[:2]).all()
+    assert np.isfinite(result.p_value[2, 2:-2, 0, 1]).all()
+
+
+def test_a_band_with_one_single_unit_frequency_is_untested():
+    """A band-summed measure needs 2 units at every frequency of its band."""
+    weights = np.ones((2, 6, 3, 16, 1))
+    weights[0, 1:, :, 3] = 0.0
+    connectivity = Connectivity(
+        _coefficients(np.random.default_rng(25), (2, 6, 3, 16, 2)),
+        observation_weights=weights,
+        half_bandwidth=0.05,
+    )
+    with pytest.warns(UserWarning, match="leave fewer than 2 independent"):
+        result = connectivity.surrogate_test(
+            "phase_slope_index",
+            kind="phase_rotation",
+            n_surrogates=9,
+            random_state=0,
+            frequency_range=(0.1, 0.35),
+        )
+    assert np.isnan(result.p_value[0]).all()
+    assert np.isfinite(result.p_value[1, 0, 1])

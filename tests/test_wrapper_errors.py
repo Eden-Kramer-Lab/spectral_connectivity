@@ -238,3 +238,46 @@ def test_a_transform_given_as_data_points_to_connectivity_to_xarray(wrapper, mak
     message = str(info.value)
     assert "connectivity_to_xarray(transform, method)" in message
     assert "np.asarray" not in message
+
+
+def _call_wrapper(wrapper, **kwargs):
+    """``power`` of the same random data through any of the three wrappers."""
+    time_series = np.random.default_rng(0).standard_normal((100, 3, 2))
+    if wrapper is multitaper_connectivity:
+        return wrapper(time_series, 100, method="power", **kwargs)
+    multitaper = Multitaper(time_series, sampling_frequency=100)
+    if wrapper is connectivity_to_xarray:
+        return wrapper(multitaper, "power", **kwargs)
+    return wrapper(multitaper.fft(), multitaper.frequencies, method="power", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "wrapper", [multitaper_connectivity, connectivity_to_xarray, fourier_connectivity]
+)
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"frequency_reduction": "bogus"}, r"must be 'mean' or 'integral', got 'bogus'"),
+        (
+            {"frequency_reduction": "bogus", "frequency_bands": {"all": (0, 50)}},
+            r"must be 'mean' or 'integral', got 'bogus'",
+        ),
+        (
+            {"frequency_reduction": "integral"},
+            r"needs frequency_bands.*\{'alpha': \(8, 12\)\}",
+        ),
+    ],
+    ids=["unknown", "unknown with bands", "integral without bands"],
+)
+def test_frequency_reduction_is_checked_before_any_computation(
+    monkeypatch, wrapper, kwargs, match
+):
+    """Without ``frequency_bands`` no band is reduced, so an unknown reduction
+    and an integral the caller asked for would both return the density."""
+
+    def not_reached(self, *args, **kwargs):
+        pytest.fail("the measures were built before the request was checked")
+
+    monkeypatch.setattr(Connectivity, "__init__", not_reached)
+    with pytest.raises(ValueError, match=match):
+        _call_wrapper(wrapper, **kwargs)
