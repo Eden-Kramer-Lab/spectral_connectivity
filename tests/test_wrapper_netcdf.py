@@ -175,25 +175,33 @@ def test_composite_results_roundtrip(composite_results, name, engine, tmp_path):
     xr.testing.assert_identical(loaded, result)
 
 
-def _complex_measures(measure_results):
-    return [name for name, result in measure_results.items() if _is_complex(result)]
+@pytest.fixture(scope="module")
+def complex_results(measure_results, time_series):
+    """The complex-valued measures' results, and one Dataset holding power, a
+    pairwise measure, and the complex global-coherence vectors."""
+    results = {name: result for name, result in measure_results.items() if _is_complex(result)}
+    results["power_pairwise_global"] = multitaper_connectivity(
+        time_series,
+        sampling_frequency=500,
+        time_window_duration=0.5,
+        method=["power", "magnitude_squared_coherence", "global_coherence"],
+    )
+    return results
 
 
-def test_complex_results_roundtrip_with_h5netcdf_invalid_netcdf(measure_results, tmp_path):
+def test_complex_results_roundtrip_with_h5netcdf_invalid_netcdf(complex_results, tmp_path):
     """The documented recipe for complex results: h5netcdf with invalid_netcdf.
 
     The file is not standard NetCDF-4, so it gets an ``.h5`` extension (h5netcdf
     warns for ``.nc``)."""
     _engine("h5netcdf")
-    complex_measures = _complex_measures(measure_results)
-    assert {"coherency", "cross_spectral_density"} <= set(complex_measures)
-    for method in complex_measures:
-        result = measure_results[method]
+    assert {"coherency", "cross_spectral_density", "global_coherence"} <= set(complex_results)
+    for method, result in complex_results.items():
         loaded = _roundtrip(result, tmp_path / f"{method}.h5", "h5netcdf", invalid_netcdf=True)
         xr.testing.assert_identical(loaded, result)
 
 
-def test_complex_results_roundtrip_with_netcdf4_auto_complex(measure_results, tmp_path):
+def test_complex_results_roundtrip_with_netcdf4_auto_complex(complex_results, tmp_path):
     """The documented recipe for complex results: netCDF4 with auto_complex."""
     netcdf4 = pytest.importorskip("netCDF4")
     # netCDF4 1.7.0 added auto_complex to Dataset; xarray 2024.10.0 added it to
@@ -204,8 +212,7 @@ def test_complex_results_roundtrip_with_netcdf4_auto_complex(measure_results, tm
             "auto_complex needs netCDF4 >= 1.7 and xarray >= 2024.10; found "
             f"netCDF4 {netcdf4.__version__} and xarray {xr.__version__}"
         )
-    for method in _complex_measures(measure_results):
-        result = measure_results[method]
+    for method, result in complex_results.items():
         path = tmp_path / f"{method}.nc"
         result.to_netcdf(path, engine="netcdf4", auto_complex=True)
         opener = xr.open_dataset if isinstance(result, xr.Dataset) else xr.open_dataarray

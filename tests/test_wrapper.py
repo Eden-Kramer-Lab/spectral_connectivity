@@ -205,9 +205,10 @@ def test_connectivity_to_xarray_exposes_global_components():
     assert result.global_coherence_vectors.dims == (
         "time",
         "frequency",
-        "source",
+        "signal",
         "component",
     )
+    assert result.signal.values.tolist() == ["a", "b", "c"]
     assert result.sizes["component"] == 2
 
 
@@ -4451,6 +4452,33 @@ def regions():
             "region": ("channel", ["CA1", "CA1", "PFC", "PFC"]),
             "depth": ("channel", [1.0, 2.0, 3.0, 4.0]),
         },
+    )
+
+
+def test_global_coherence_vectors_share_the_signal_axis_of_component_weights(regions):
+    """In one Dataset the vectors use the component filters' ``signal`` axis,
+    with its channel labels and coordinates, while power keeps the pairwise
+    measures' ``source`` axis; and no variable differs from its own request."""
+    methods = ["power", "magnitude_squared_coherence", "global_coherence"]
+    ungrouped = multitaper_connectivity(regions, method=methods)
+    grouped = multitaper_connectivity(
+        regions, method=[*methods, "canonical_coherency"], group_labels="region"
+    )
+    for result in (ungrouped, grouped):
+        assert result.power.dims == ("time", "frequency", "source")
+        vectors = result.global_coherence_vectors
+        assert vectors.dims == ("time", "frequency", "signal", "component")
+        assert vectors.signal.values.tolist() == ["a", "b", "c", "d"]
+        assert vectors.signal_region.values.tolist() == ["CA1", "CA1", "PFC", "PFC"]
+        assert vectors.signal_depth.dims == ("signal",)
+        assert not [name for name in vectors.coords if str(name).startswith("source")]
+        for method in methods:
+            alone = multitaper_connectivity(regions, method=method)
+            alone = alone if isinstance(alone, xr.Dataset) else alone.to_dataset()
+            for name, variable in alone.data_vars.items():
+                xr.testing.assert_identical(result[name], variable)
+    xr.testing.assert_identical(
+        grouped.canonical_coherency_filters.signal, grouped.global_coherence_vectors.signal
     )
 
 

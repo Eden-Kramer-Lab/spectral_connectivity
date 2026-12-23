@@ -325,7 +325,8 @@ group measures use `source_group`/`target_group`; CaCoh and rich MIC use
 `connection_source_group` or `connection_target_group`), and `signal` plus
 group-membership metadata;
 delay exposes a `candidate` axis; global coherence returns score and vector
-variables; and group delay returns delay, slope, and correlation variables.
+variables, the vectors over `signal`; and group delay returns delay, slope, and
+correlation variables.
 `frequency_range=(low, high)` includes both endpoints. Phase slope, group delay,
 and delay consume only those bins; phase slope and group delay are already
 frequency-reduced, so `frequency_bands` and `frequency_decimation` leave them

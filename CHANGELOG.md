@@ -493,7 +493,8 @@ The migration guide for code written against 2.x is
   measures carries only the shared provenance.
 - The xarray interfaces now expose every built-in nonstandard result contract:
   group-pair matrices, exact CaCoh/rich MIC components with filters, patterns,
-  and membership, delay candidates, global-coherence scores/vectors,
+  and membership, delay candidates, global-coherence scores/vectors (the
+  vectors over a `signal` axis, like the filters and patterns),
   group-delay quantities, and frequency-reduced phase-slope matrices.
 - Wrapper results carry descriptive time/frequency metadata plus NetCDF-safe
   measure, package-version, backend, expectation, transform, and method-argument
@@ -677,8 +678,9 @@ The migration guide for code written against 2.x is
   when unknown),
   `band_lower`/`band_upper` coordinates after band reduction, and an input
   DataArray's per-signal coordinates, with their attrs, as
-  `source_<name>`/`target_<name>`. The package's coordinates (including band
-  names and edges and component connection labels) carry a `long_name`.
+  `source_<name>`/`target_<name>` (`signal_<name>` on a `signal` axis). The
+  package's coordinates (including band names and edges and component
+  connection labels) carry a `long_name`.
   `frequency_band_reduce` takes `circular=` and infers circular averaging
   from `units="rad"`. Large array input attributes are summarized by shape.
 

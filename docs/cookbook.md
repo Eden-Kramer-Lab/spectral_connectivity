@@ -219,9 +219,10 @@ measure. Shared spectra are cached, so this is cheaper than separate calls.
 `power` is indexed by `source` on purpose: in a Dataset it shares the `source`
 axis of the pairwise measures, so `result["power"].sel(source="0")` is the
 power of the signal whose row `result["magnitude_squared_coherence"].sel(
-source="0")` holds. The component measures' filters and patterns use a
-`signal` axis instead, because each holds weights over the same channels for
-both sides of a connection (`side="source"` and `side="target"`). For a
+source="0")` holds. Spatial weights use a `signal` axis instead: the component
+measures' filters and patterns hold weights over the same channels for both
+sides of a connection (`side="source"` and `side="target"`), and
+`global_coherence_vectors` hold weights over all channels, with no sides. For a
 standalone channel axis, rename it:
 
 ```python
@@ -1376,7 +1377,8 @@ Common cases:
   the output window centers, and a `sampling_frequency` you pass is checked
   against it.
 - A 1-D index on the signal dimension, including its label type, becomes the
-  `source`/`target` coordinates unless you pass `signal_names`.
+  `source`/`target` (and `signal`) coordinates unless you pass
+  `signal_names`.
 
 If you hit an error or a warning:
 

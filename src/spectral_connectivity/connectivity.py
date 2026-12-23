@@ -6521,7 +6521,8 @@ class Connectivity:
             Shape (..., n_frequencies, n_signals, n_components).
             Each component's unit-norm weights over the signals (the left
             singular vectors of the coefficient matrix), in the same order;
-            the wrappers call them ``global_coherence_vectors``.
+            the wrappers call them ``global_coherence_vectors`` and label the
+            signals along ``signal``.
 
         Raises
         ------

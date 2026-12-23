@@ -179,10 +179,11 @@ Renamed, deprecated, and removed arguments, names, and defaults.
 Skip this section if you used only the 2.0.1 release. It covers interfaces
 of development builds after 2.0.1 that were renamed before their first
 release, with no compatibility path. Most old spellings raise an error or no
-longer exist. Two fail silently: a positional call to
-`simulate_lagged_broadband` still runs but now returns a trial axis, and the
+longer exist. Three fail silently: a positional call to
+`simulate_lagged_broadband` still runs but now returns a trial axis; the
 `backend` attribute is still present but lowercase, so comparing it with
-`"CPU"` or `"GPU"` is always false (see their rows).
+`"CPU"` or `"GPU"` is always false; and selecting a `source` from a Dataset no
+longer selects from its `global_coherence_vectors` (see their rows).
 
 | Previous behavior | New behavior / required action |
 | --- | --- |
@@ -196,3 +197,4 @@ longer exist. Two fail silently: a positional call to
 | `simulate_shared_oscillation(frequency, sampling_frequency, n_time_samples, n_trials, amplitudes)` | `amplitudes` is a required keyword (`amplitudes=[...]`) and `n_trials` defaults to 1; passing the amplitudes fifth raises `TypeError`. `frequency` and `sampling_frequency` are in Hz |
 | `MorletWavelet(smoothing_frequency=...)` and the attribute and `transform_parameters_json` key of that name | `n_smoothing_frequencies`: it is an odd number of adjacent frequency bins, not a value in Hz. The old keyword raises `TypeError` |
 | `statistics.coherence_significance_pvalue` | `statistics.coherence_significance_p_value`, spelled like `p_value` and `fwer_p_value` elsewhere; importing the old name raises `ImportError` |
+| `global_coherence_vectors` with a `source` dimension (and `source_<name>` coordinates) in the labeled `global_coherence` result | `signal` (and `signal_<name>`), the channel axis of the `*_filters` and `*_patterns` weights: `.sel(source=...)` on the variable raises `KeyError`, but on a Dataset that also holds a measure with a `source` axis it leaves the vectors whole. `power` keeps `source` |

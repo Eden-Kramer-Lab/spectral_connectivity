@@ -38,6 +38,9 @@ new since `v2.0.1`, so they changed directly, with no alias.
 - **`statistics.coherence_significance_p_value`**: was
   `coherence_significance_pvalue`, the only `pvalue` beside `p_value`,
   `fwer_p_value`, and `get_normal_distribution_p_values`.
+- **`global_coherence_vectors` index channels along `signal` (extends D25)**,
+  with `signal_<name>` coordinates, like the `*_filters` and `*_patterns`
+  weights; the dimension was `source`. `power` keeps `source`, as D25 rules.
 
 **Project planning document. Records accepted decisions and implementation status.**
 
