@@ -1159,27 +1159,80 @@ def _is_recording_too_short(error: BaseException | None) -> bool:
     return getattr(error, "_recording_too_short", False)
 
 
+# True while multitaper_connectivity builds the transform of a DataArray, whose
+# axes it has put in order by their names: their lengths then say nothing about
+# the order.
+_axes_ordered_by_name: ContextVar[bool] = ContextVar("_axes_ordered_by_name", default=False)
+
+# The trials per time sample from which the two axes are taken to be swapped.
+# Real epochs stay below it (500 trials of 100 samples have 5), and trials-first
+# input is above it once a trial has 10 times more samples than there are trials.
+_SWAPPED_TRIALS_PER_TIME_SAMPLE = 10
+
+
+def _is_unusual_layout(shape: Sequence[int]) -> bool:
+    """Whether a ``(n_time_samples, n_trials, n_signals)`` shape has so few time
+    samples that another axis is probably the time axis.
+
+    That is fewer time samples than signals, or at least
+    ``_SWAPPED_TRIALS_PER_TIME_SAMPLE`` trials per time sample. Never for axes
+    put in order by their names.
+    """
+    n_time, n_trials, n_signals = shape
+    return not _axes_ordered_by_name.get() and (
+        n_time < n_signals or n_trials >= _SWAPPED_TRIALS_PER_TIME_SAMPLE * n_time
+    )
+
+
+def _transposes_putting_time_first(shape: Sequence[int]) -> list[tuple[str, str]]:
+    """The order each longer axis than the first would have if it were time,
+    with the method call that puts it first: ``[(order, call), ...]``.
+
+    Which axis is time cannot be told from the lengths alone: 50 epochs of 306
+    channels and 201 samples have more channels than samples.
+    """
+    n_time, n_trials, n_signals = shape
+    transposes = []
+    if n_trials > n_time:
+        transposes.append(("(n_trials, n_time_samples, n_signals)", "transpose(1, 0, 2)"))
+    if n_signals > n_time:
+        transposes += [
+            (
+                "(n_trials, n_signals, n_time_samples), as MNE's epochs.get_data() returns",
+                "transpose(2, 0, 1)",
+            ),
+            ("(n_signals, n_trials, n_time_samples)", "T"),
+        ]
+    return transposes
+
+
+def _longest_other_axis(shape: Sequence[int]) -> str:
+    """The longer of the trial and signal axes, as in ``"64 signals"``."""
+    _, n_trials, n_signals = shape
+    return f"{n_trials} trials" if n_trials > n_signals else f"{n_signals} signals"
+
+
 def _transposed_layout_error(shape: Sequence[int], expected: str) -> ValueError:
-    """The error for a recording too short for its window when it has more
-    signals than time samples, so is most likely transposed.
+    """The error for a recording too short for its window when its layout is
+    unusual (:func:`_is_unusual_layout`), so it is most likely transposed.
 
     It says so instead of advising a longer window; raised from the window
     error (see :func:`_recording_too_short`), by which a caller accepting
     other layouts (``expected``) recognizes it and rebuilds the message.
     ``shape`` is the array's, read as ``(n_time_samples, n_trials, n_signals)``.
     """
-    n_time, n_trials, n_signals = shape
-    # With one trial x.T is right for a 2-D array and either 3-D order.
+    n_time, n_trials, _ = shape
+    # With one trial x.T is also right for a 2-D array.
     transpose = (
         "x.T"
         if n_trials == 1
-        else "x.transpose(2, 0, 1) for (n_trials, n_signals, n_time_samples), as "
-        "MNE's epochs.get_data() returns, or x.T for "
-        "(n_signals, n_trials, n_time_samples)"
+        else ", or ".join(
+            f"x.{call} for {order}" for order, call in _transposes_putting_time_first(shape)
+        )
     )
     return ValueError(
         f"Your array has {n_time} time sample{'' if n_time == 1 else 's'} and "
-        f"{n_signals} signals; expected {expected}. It looks transposed: put "
+        f"{_longest_other_axis(shape)}; expected {expected}. It looks transposed: put "
         f"time on the first axis, e.g. {transpose}. Read as given, its recording is too "
         "short to analyze."
     )
@@ -1193,8 +1246,7 @@ def _transposed_layout_hint(time_series: BackendArray) -> Iterator[None]:
     try:
         yield
     except ValueError as error:
-        n_time, _, n_signals = time_series.shape
-        if _is_recording_too_short(error) and n_time < n_signals:
+        if _is_recording_too_short(error) and _is_unusual_layout(time_series.shape):
             raise _transposed_layout_error(time_series.shape, _TRANSFORM_LAYOUT) from error
         raise
 
@@ -1206,48 +1258,22 @@ def _listed_indices(flags: BackendArray, limit: int = 10) -> str:
     return f"[{shown}, ...]" if len(indices) > limit else f"[{shown}]"
 
 
-# True while multitaper_connectivity builds the transform of a DataArray, whose
-# axes it has put in order by their names: their lengths then say nothing about
-# the order.
-_axes_ordered_by_name: ContextVar[bool] = ContextVar("_axes_ordered_by_name", default=False)
-
-# The trials per time sample from which the two axes are taken to be swapped.
-# Real epochs stay below it (500 trials of 100 samples have 5), and trials-first
-# input is above it once a trial has 10 times more samples than there are trials.
-_SWAPPED_TRIALS_PER_TIME_SAMPLE = 10
-
-
 def _warn_about_unusual_layout(shape: Sequence[int]) -> None:
-    """Warn when a ``(n_time_samples, n_trials, n_signals)`` shape has so few
-    time samples that another axis is probably the time axis.
-
-    That is fewer time samples than signals, or at least
-    ``_SWAPPED_TRIALS_PER_TIME_SAMPLE`` trials per time sample. The longest
-    axis is taken to be time in the transposes shown.
-    """
-    n_time, n_trials, n_signals = shape
-    if _axes_ordered_by_name.get() or not (
-        n_time < n_signals or n_trials >= _SWAPPED_TRIALS_PER_TIME_SAMPLE * n_time
-    ):
+    """Warn when a ``(n_time_samples, n_trials, n_signals)`` shape is unusual
+    (:func:`_is_unusual_layout`), with the transpose for each likely order."""
+    if not _is_unusual_layout(shape):
         return
-    if n_trials > n_signals:
-        longest = f"{n_trials} trials"
-        fixes = (
-            "  >>> # If your array is (n_trials, n_time_samples, n_signals):\n"
-            "  >>> time_series = time_series.transpose(1, 0, 2)\n"
-        )
-    else:
-        longest = f"{n_signals} signals"
-        fixes = (
-            "  >>> # If your array is (n_signals, n_time_samples) or\n"
-            "  >>> # (n_signals, n_trials, n_time_samples):\n"
-            "  >>> time_series = time_series.T\n"
-            "  >>> # If it is (n_trials, n_signals, n_time_samples), as MNE's\n"
-            "  >>> # epochs.get_data() returns:\n"
-            "  >>> time_series = time_series.transpose(2, 0, 1)\n"
+    fixes = "".join(
+        f"  >>> # If your array is {order}:\n  >>> time_series = time_series.{call}\n"
+        for order, call in _transposes_putting_time_first(shape)
+    )
+    if shape[1] == 1:
+        fixes = fixes.replace(
+            "(n_signals, n_trials, n_time_samples)",
+            "(n_signals, n_time_samples) or (n_signals, n_trials, n_time_samples)",
         )
     warnings.warn(
-        f"Your time series has only {n_time} time points but {longest}. "
+        f"Your time series has only {shape[0]} time points but {_longest_other_axis(shape)}. "
         "This seems unusual and your data may be transposed.\n"
         "\n"
         "Expected shape: (n_time_samples, n_trials, n_signals)\n"

@@ -14,6 +14,7 @@ import warnings
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from spectral_connectivity import (
     Connectivity,
@@ -421,18 +422,34 @@ def test_transposed_input_names_its_layout(call, expected):
 
 
 @pytest.mark.parametrize("transform", [multitaper_connectivity, Multitaper])
-def test_transposed_trials_error_names_the_transpose(transform):
-    """With several trials ``x.T`` is right only for (signals, trials, time);
-    for (trials, signals, time), as MNE's epochs are, it would swap trials and
-    signals, so the message shows the transpose of each order."""
-    epochs = np.zeros((10, 32, 201))
-    with pytest.raises(
-        ValueError,
-        match=r"put time on the first axis, e\.g\. x\.transpose\(2, 0, 1\) for "
-        r"\(n_trials, n_signals, n_time_samples\), .* or x\.T for "
-        r"\(n_signals, n_trials, n_time_samples\)\. Read as given",
-    ):
-        transform(epochs, 200, time_window_duration=0.5)
+@pytest.mark.parametrize(
+    ("shape", "call", "time_first"),
+    [
+        ((10, 32, 201), "x.transpose(2, 0, 1)", (201, 10, 32)),  # MNE's epochs
+        ((32, 10, 201), "x.T", (201, 10, 32)),
+        ((20, 2000, 32), "x.transpose(1, 0, 2)", (2000, 20, 32)),
+        ((20, 2000, 3), "x.transpose(1, 0, 2)", (2000, 20, 3)),
+    ],
+)
+def test_transposed_trials_error_names_the_transpose(transform, shape, call, time_first):
+    """With several trials, each order needs its own transpose, and following
+    the one for the array's order works."""
+    x = np.random.default_rng(0).standard_normal(shape)
+    settings = {"time_window_duration": 0.2, "time_halfbandwidth_product": 2}
+    with pytest.raises(ValueError, match=r"put time on the first axis, e\.g\. x") as excinfo:
+        transform(x, 1000, **settings)
+    assert f"{call} for (n_" in str(excinfo.value)
+    fixed = eval(call, {"x": x})
+    assert fixed.shape == time_first
+    Multitaper(fixed, 1000, **settings)
+
+
+def test_named_axes_are_not_called_transposed_when_the_window_is_too_long():
+    """A DataArray's names give the order, so its error is the window's."""
+    labeled = xr.DataArray(np.zeros((50, 5, 64)), dims=("time", "trial", "signal"))
+    with pytest.raises(ValueError, match="window") as excinfo:
+        multitaper_connectivity(labeled, 1000, time_window_duration=0.1)
+    assert "transposed" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(

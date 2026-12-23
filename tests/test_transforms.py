@@ -1588,7 +1588,10 @@ def test_warnings_point_at_the_users_call(call, message):
         # (trials, signals, time), as MNE's epochs.get_data()
         ((60, 32, 201), "time_series.transpose(2, 0, 1)", (201, 60, 32)),
         ((5, 64, 1000), "time_series.transpose(2, 0, 1)", (1000, 5, 64)),
+        # the same, with more channels than time samples
+        ((50, 306, 201), "time_series.transpose(2, 0, 1)", (201, 50, 306)),
         # (signals, trials, time)
+        ((3, 500, 200), "time_series.T", (200, 500, 3)),
         ((32, 60, 201), "time_series.T", (201, 60, 32)),
         ((3, 1, 2000), "time_series.T", (2000, 1, 3)),
     ],
