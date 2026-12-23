@@ -1831,6 +1831,10 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   values are unchanged, and the docstring and the cookbook give the scaling a
   density needs (`sqrt(2)` at those bins). The labels of `MorletWavelet` and
   the other transforms, whose coefficients are scaled, are unchanged.
+- *Unreleased:* `Welch` given a segment longer than the time series raises a
+  `ValueError` naming `segment_duration` and `n_time_samples_per_segment`,
+  where it named `n_time_samples_per_window` and `time_window_duration`,
+  which `Welch` does not take.
 
 ### Performance
 

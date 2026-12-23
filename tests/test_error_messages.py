@@ -435,6 +435,25 @@ def test_transposed_trials_error_names_the_transpose(transform):
         transform(epochs, 200, time_window_duration=0.5)
 
 
+@pytest.mark.parametrize(
+    ("segment", "given"),
+    [
+        ({"segment_duration": 500}, "segment_duration=500 s (500000 samples)"),
+        ({"n_time_samples_per_segment": 1500}, "n_time_samples_per_segment=1500"),
+    ],
+)
+def test_welch_segment_longer_than_the_recording_names_welch_s_settings(segment, given):
+    """Not the window settings of the STFT that computes the segments."""
+    with pytest.raises(ValueError, match="longer than the time series") as excinfo:
+        Welch(np.zeros((1000, 3, 2)), 1000, **segment)
+    assert str(excinfo.value) == (
+        f"{given} is longer than the time series (1000 samples, 1 s at "
+        "sampling_frequency=1000 Hz), so no segment fits. Use segment_duration <= 1.0 s "
+        "or n_time_samples_per_segment <= 1000."
+    )
+    assert excinfo.value.__suppress_context__
+
+
 def test_short_window_without_transposed_layout_keeps_its_message():
     """An array with more time samples than signals keeps the window advice."""
     with pytest.raises(ValueError, match=r"^time_halfbandwidth_product \(NW=3\)"):

@@ -4461,16 +4461,34 @@ class Welch:
                 )
             raise ValueError(msg)
         step_samples = max(1, int(np.around(segment_samples * (1 - segment_overlap))))
-        self._stft = ShortTimeFourierTransform(
-            time_series,
-            sampling_frequency=sampling_frequency,
-            detrend_type=detrend_type,
-            start_time=start_time,
-            n_fft_samples=n_fft_samples,
-            n_time_samples_per_window=segment_samples,
-            n_time_samples_per_step=step_samples,
-            fft_workers=fft_workers,
-        )
+        try:
+            self._stft = ShortTimeFourierTransform(
+                time_series,
+                sampling_frequency=sampling_frequency,
+                detrend_type=detrend_type,
+                start_time=start_time,
+                n_fft_samples=n_fft_samples,
+                n_time_samples_per_window=segment_samples,
+                n_time_samples_per_step=step_samples,
+                fft_workers=fft_workers,
+            )
+        except ValueError as error:
+            if not _is_recording_too_short(error):
+                raise
+            # Its message names window settings, which Welch does not have.
+            segment = (
+                f"n_time_samples_per_segment={n_time_samples_per_segment}"
+                if n_time_samples_per_segment is not None
+                else f"segment_duration={segment_duration} s ({segment_samples} samples)"
+            )
+            duration = n_time_samples / sampling_frequency
+            msg = (
+                f"{segment} is longer than the time series ({n_time_samples} samples, "
+                f"{duration:g} s at sampling_frequency={sampling_frequency:g} Hz), so no "
+                f"segment fits. Use segment_duration <= {duration} s or "
+                f"n_time_samples_per_segment <= {n_time_samples}."
+            )
+            raise ValueError(msg) from None
         self._segment_overlap = float(segment_overlap)
         # SciPy's historical 256-sample default does not scale with the
         # sampling rate, so at typical electrophysiology rates it yields a very
