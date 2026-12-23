@@ -9676,6 +9676,9 @@ def _unwrap_across_undefined(
     first_defined = np.argmax(is_defined, axis=-1)[..., np.newaxis]
     source = np.where(np.cumsum(is_defined, axis=-1) == 0, first_defined, last_defined)
     filled = np.take_along_axis(phase, source, axis=-1)
+    # A series with no defined phase is still NaN, of which NumPy 2.6's unwrap
+    # warns; it is restored to NaN below.
+    filled = np.where(np.isnan(filled), 0.0, filled)
     unwrapped = np.where(is_defined, np.unwrap(filled, axis=-1), np.nan)
     return np.moveaxis(unwrapped, -1, axis)
 
