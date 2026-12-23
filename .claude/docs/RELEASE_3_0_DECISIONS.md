@@ -35,6 +35,9 @@ new since `v2.0.1`, so they changed directly, with no alias.
 - **`MorletWavelet(n_smoothing_frequencies=...)`**, its attribute and its
   `transform_parameters_json` key: was `smoothing_frequency`, which read as a
   value in Hz but counts frequency bins.
+- **`statistics.coherence_significance_p_value`**: was
+  `coherence_significance_pvalue`, the only `pvalue` beside `p_value`,
+  `fwer_p_value`, and `get_normal_distribution_p_values`.
 
 **Project planning document. Records accepted decisions and implementation status.**
 

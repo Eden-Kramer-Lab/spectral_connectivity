@@ -364,7 +364,7 @@ frequency, for the statistics functions:
 
 ```python
 >>> from spectral_connectivity import Connectivity, Multitaper
->>> from spectral_connectivity.statistics import coherence_significance_pvalue
+>>> from spectral_connectivity.statistics import coherence_significance_p_value
 >>> multitaper = Multitaper(
 ...     time_series,
 ...     sampling_frequency=sampling_frequency,
@@ -374,7 +374,7 @@ frequency, for the statistics functions:
 >>> connectivity = Connectivity.from_transform(multitaper)
 >>> connectivity.n_valid_observations[:, 0].tolist()  # of 4 trials x 5 tapers
 [15, 20, 15, 20]
->>> p_values = coherence_significance_pvalue(
+>>> p_values = coherence_significance_p_value(
 ...     connectivity.coherency(),
 ...     connectivity.n_valid_observations[..., np.newaxis, np.newaxis],
 ... )
@@ -1007,7 +1007,7 @@ Name the lines the previous recipe finds. Three things to know, with their
 sizes in the `line_frequencies` docs of `Multitaper`: a line must lie close to
 its named frequency; the fit also takes about `1 / n_tapers` of the noise near
 each line (a shallow notch in the spectrum); and a test there that counts
-`n_observations`, such as `coherence_significance_pvalue`, is then too liberal,
+`n_observations`, such as `coherence_significance_p_value`, is then too liberal,
 so count `n_observations - n_trials` within the half-bandwidth of a removed
 line. To subtract a line only where it is present, add
 `line_significance_threshold` (a strict level such as `1e-3`, since each

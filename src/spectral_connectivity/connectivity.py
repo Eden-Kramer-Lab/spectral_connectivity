@@ -62,7 +62,7 @@ from spectral_connectivity.statistics import (
     _validate_alpha,
     _validate_confidence_level,
     adjust_for_multiple_comparisons,
-    coherence_significance_pvalue,
+    coherence_significance_p_value,
     jackknife_confidence_interval,
 )
 from spectral_connectivity.transforms import VARSpectrum, _var_settings_by_keyword
@@ -3225,7 +3225,7 @@ class Connectivity:
           rate as its mean). "The interval excludes 0" is therefore not
           evidence of nonzero coherence. Test that with the exact
           zero-coherence null instead:
-          :func:`spectral_connectivity.statistics.coherence_significance_pvalue`
+          :func:`spectral_connectivity.statistics.coherence_significance_p_value`
           applied to ``coherency()`` and ``n_observations`` (valid for
           independent, equally weighted observations; when ``artifact_samples``
           or edge masking drops observations, pass
@@ -8835,7 +8835,7 @@ class Connectivity:
         one real degree of freedom rather than two, so the zero-coherence null
         and the chi-squared degrees of freedom of power differ: pass this mask
         as ``real_valued`` to
-        :func:`~spectral_connectivity.statistics.coherence_significance_pvalue`,
+        :func:`~spectral_connectivity.statistics.coherence_significance_p_value`,
         :func:`~spectral_connectivity.statistics.power_confidence_intervals`,
         and the log-power statistics. :meth:`group_delay` and :meth:`delay`
         apply it themselves.
@@ -8975,7 +8975,7 @@ class Connectivity:
         significance_threshold : float, default=0.05
             False discovery rate of the test that selects the frequencies used.
             Each bin's coherence is tested against zero with the exact null of
-            :func:`~spectral_connectivity.statistics.coherence_significance_pvalue`,
+            :func:`~spectral_connectivity.statistics.coherence_significance_p_value`,
             and the Benjamini-Hochberg procedure is applied at this level to
             every bin in ``frequency_range``, signal pair, and time window of the
             call as one family. For each pair and window only the largest
@@ -9133,7 +9133,7 @@ class Connectivity:
         significance_threshold : float, default=0.05
             False discovery rate of the test that selects the frequencies used.
             Each bin's coherence is tested against zero with the exact null of
-            :func:`~spectral_connectivity.statistics.coherence_significance_pvalue`,
+            :func:`~spectral_connectivity.statistics.coherence_significance_p_value`,
             and the Benjamini-Hochberg procedure is applied at this level to
             every bin in ``frequency_range``, signal pair, and time window of the
             call as one family. For each pair and window only the largest
@@ -10049,7 +10049,7 @@ def _find_significant_frequencies(
     # miscalibrated at the zero boundary and over-rejects the null ~3-4x.
     counts = np.asarray(n_obs)
     too_few = counts < 2
-    p_values = coherence_significance_pvalue(
+    p_values = coherence_significance_p_value(
         coherency, np.where(too_few, 2, counts), real_valued=real_valued
     )
     if np.any(too_few):
