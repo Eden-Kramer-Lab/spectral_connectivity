@@ -261,6 +261,7 @@ include = [
     "/docs/generate_measure_table.py",
     "/docs/CONNECTIVITY_METRIC_RANGES.md",
     "/docs/cookbook.md",
+    "/docs/index.md",
     "/docs/llm_guide.md",
     "/docs/choosing_a_measure.md",
     "README.md",
