@@ -273,7 +273,7 @@ interval includes the variability between trials:
 
 ```python
 >>> by_trial = connectivity.jackknife("magnitude_squared_coherence", leave_out="trial")
->>> by_trial.n_observations  # one replicate per trial
+>>> by_trial.n_replicates  # one replicate per trial
 20
 
 ```

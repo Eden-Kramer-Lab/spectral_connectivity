@@ -220,14 +220,14 @@ def test_band_jackknife_is_the_jackknife_of_band_reduced_trial_replicates(
             replicates[kept, window],
             transformation=_TRANSFORMATIONS[method],
         )
-        counts = np.broadcast_to(result.n_observations, result.estimate.shape)
+        counts = np.broadcast_to(result.n_replicates, result.estimate.shape)
         assert np.all(counts[window] == kept.sum())
         window_interval = JackknifeResult(
             estimate=result.estimate[window],
             bias_corrected=result.bias_corrected[window],
             standard_error=result.standard_error[window],
             confidence_interval=tuple(bound[window] for bound in result.confidence_interval),
-            n_observations=counts[window],
+            n_replicates=counts[window],
             transformation=result.transformation,
         )
         _assert_same_interval(window_interval, expected, rtol=1e-11, atol=1e-14)
@@ -396,7 +396,7 @@ def test_two_replicates_keep_elements_in_which_both_count():
         result = jackknife_confidence_interval(
             estimate, replicates, replicate_is_valid=replicate_is_valid
         )
-    np.testing.assert_array_equal(result.n_observations, [2, 0])
+    np.testing.assert_array_equal(result.n_replicates, [2, 0])
     assert np.isfinite(result.standard_error[0])
     assert np.isnan(result.standard_error[1])
     plain = jackknife_confidence_interval(estimate[:1], replicates[:, :1])
@@ -411,7 +411,7 @@ def test_jackknife_result_is_built_from_its_original_fields():
         bias_corrected=estimate,
         standard_error=estimate,
         confidence_interval=(estimate, estimate),
-        n_observations=5,
+        n_replicates=5,
         transformation="identity",
     )
     assert (
@@ -475,7 +475,7 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
     )
 
     _assert_same_interval(passed_back, result)
-    np.testing.assert_array_equal(passed_back.n_observations, result.n_observations)
+    np.testing.assert_array_equal(passed_back.n_replicates, result.n_replicates)
     unmasked = jackknife_confidence_interval(
         result.estimate, result.replicates, transformation=result.transformation
     )
@@ -509,7 +509,7 @@ def test_a_replicate_the_measure_leaves_undefined_makes_the_interval_nan():
         result.estimate, result.replicates, transformation=result.transformation
     )
 
-    assert passed_back.n_observations == 5
+    assert passed_back.n_replicates == 5
     assert np.isnan(passed_back.standard_error[element])
     for bound in passed_back.confidence_interval:
         assert np.isnan(bound[element])
@@ -524,7 +524,7 @@ def test_a_nan_replicate_is_not_an_interval_of_the_others():
         np.array([np.nan, 0.25, 0.25, 0.25, 0.25]),
         transformation="fisher_squared",
     )
-    assert result.n_observations == 5
+    assert result.n_replicates == 5
     assert np.isnan(result.standard_error)
     assert all(np.isnan(bound) for bound in result.confidence_interval)
 
@@ -564,7 +564,7 @@ def test_replicates_that_do_not_count_are_left_out_element_by_element():
             expected.confidence_interval[0][0],
             rtol=1e-14,
         )
-    assert result.n_observations.tolist() == [6, 4, 0, 0]
+    assert result.n_replicates.tolist() == [6, 4, 0, 0]
     assert np.isnan(result.standard_error[2:]).all()
     assert np.isnan(result.confidence_interval[1][2:]).all()
 
@@ -797,7 +797,7 @@ def test_welch_segments_are_left_out_one_at_a_time_for_bands(time_series, segmen
         replicates,
         transformation="fisher_squared",
     )
-    assert result.n_observations == observations.shape[1] == _N_TRIALS * welch.n_segments
+    assert result.n_replicates == observations.shape[1] == _N_TRIALS * welch.n_segments
     np.testing.assert_allclose(result.replicates, replicates, rtol=1e-12, equal_nan=True)
     np.testing.assert_allclose(
         result.standard_error, expected.standard_error, rtol=1e-11, equal_nan=True
@@ -897,7 +897,7 @@ def test_welch_segment_band_intervals_cover(segment_overlap, allowance):
     coverage, limit = replicate_mean_and_limit(
         ((lower <= target) & (target <= upper)).astype(float)
     )
-    assert result.n_observations == welch.n_segments
+    assert result.n_replicates == welch.n_segments
     assert abs(coverage - 0.95) <= limit + allowance, coverage
 
 
@@ -1022,7 +1022,7 @@ def test_band_intervals_cover_with_trials_and_not_with_tapers():
             band_means(by_taper.replicates, axis=2),
             transformation=by_trial.transformation,
         )
-        assert by_taper.n_observations == n_trials * 5
+        assert by_taper.n_replicates == n_trials * 5
         for band, name in enumerate(bands):
             covered = {}
             for units, interval in (("trial", by_trial), ("taper", taper_interval)):
@@ -1326,7 +1326,7 @@ def test_a_trial_dropped_from_every_window_gives_no_replicate():
         np.delete(x, 2, axis=1), "magnitude_squared_coherence", bands
     )
     assert result.replicates.shape[0] == _N_TRIALS - 1
-    assert np.all(np.asarray(result.n_observations) == _N_TRIALS - 1)
+    assert np.all(np.asarray(result.n_replicates) == _N_TRIALS - 1)
     np.testing.assert_allclose(result.replicates, replicates, rtol=1e-11, equal_nan=True)
 
 
@@ -2039,7 +2039,7 @@ def test_replicates_give_a_statistic_across_windows_with_different_trials():
         ]
     )
     standard_error = np.sqrt(4 / 5 * np.sum((deleted - deleted.mean(axis=0)) ** 2, axis=0))
-    assert from_replicates.n_observations == 5
+    assert from_replicates.n_replicates == 5
     np.testing.assert_allclose(from_replicates.standard_error, standard_error, rtol=1e-10)
     # Three of the five replicates, as NaN in the others left, are not enough.
     three = np.sqrt(2 / 3 * np.sum((deleted[2:] - deleted[2:].mean(axis=0)) ** 2, axis=0))
@@ -2088,7 +2088,7 @@ def test_a_statistic_of_two_windows_counts_the_trials_either_window_has():
         difference(contributing.estimate),
         np.stack([difference(r) for r in contributing.replicates]),
     )
-    np.testing.assert_array_equal(of_either.n_observations, 5)
+    np.testing.assert_array_equal(of_either.n_replicates, 5)
     np.testing.assert_allclose(of_either.standard_error, expected.standard_error, rtol=1e-10)
     for bound, expected_bound in zip(
         of_either.confidence_interval, expected.confidence_interval, strict=True
@@ -2096,7 +2096,7 @@ def test_a_statistic_of_two_windows_counts_the_trials_either_window_has():
         np.testing.assert_allclose(bound, expected_bound, rtol=1e-10)
 
     of_all = jackknife_confidence_interval(difference(result.estimate), replicates)
-    assert of_all.n_observations == 8
+    assert of_all.n_replicates == 8
     width, expected_width = (
         r.confidence_interval[1] - r.confidence_interval[0] for r in (of_all, expected)
     )
@@ -2147,7 +2147,7 @@ def test_replicate_is_valid_broadcasts_against_the_replicates():
     result = jackknife_confidence_interval(
         estimate, replicates, replicate_is_valid=replicate_is_valid
     )
-    np.testing.assert_array_equal(result.n_observations, [[6], [5]])
+    np.testing.assert_array_equal(result.n_replicates, [[6], [5]])
     np.testing.assert_array_equal(
         result.standard_error[1],
         jackknife_confidence_interval(estimate[1], replicates[1:, 1]).standard_error,
@@ -2168,7 +2168,7 @@ def test_a_mask_shared_by_the_replicates_counts_each_of_them(shape):
         estimate, replicates, replicate_is_valid=np.broadcast_to(marked, shape)
     )
     unmasked = jackknife_confidence_interval(estimate[:3], replicates[:, :3])
-    np.testing.assert_array_equal(result.n_observations, [5, 5, 5, 0])
+    np.testing.assert_array_equal(result.n_replicates, [5, 5, 5, 0])
     np.testing.assert_allclose(result.standard_error[:3], unmasked.standard_error, rtol=1e-12)
     for bound, expected in zip(
         result.confidence_interval, unmasked.confidence_interval, strict=True

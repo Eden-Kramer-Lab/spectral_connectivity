@@ -3506,7 +3506,7 @@ class Connectivity:
             through 3.x.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
-            is Student t with ``n_observations - 1`` degrees of freedom.
+            is Student t with ``n_replicates - 1`` degrees of freedom.
         transformation : {"auto", "identity", "log", "fisher",
                           "fisher_squared", "circular"}
             Scale on which the interval is formed. ``"auto"`` resolves to:
@@ -3662,7 +3662,7 @@ class Connectivity:
         observation the bin does not have removes nothing there, so that
         replicate does not count in it, and the degrees of freedom are its
         count of kept observations less one (:attr:`n_valid_observations`;
-        ``JackknifeResult.n_observations`` is then one count per bin). With
+        ``JackknifeResult.n_replicates`` is then one count per bin). With
         ``leave_out="trial"`` the units are trials, a trial counting in a bin
         if any of its tapers is kept there. A bin keeping fewer than 3 is NaN,
         with a warning; one keeping none is NaN without one.

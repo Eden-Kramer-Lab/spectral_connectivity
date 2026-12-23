@@ -1658,7 +1658,7 @@ def test_jackknife_interval_covers_a_known_magnitude_squared_coherence():
     # Student t approximations.
     limit = 5 * np.sqrt(0.95 * 0.05 / n_replicates) + 0.0075
     assert result.transformation == "fisher_squared"
-    assert result.n_observations == n_observations
+    assert result.n_replicates == n_observations
     assert abs(coverage - 0.95) < limit
 
 

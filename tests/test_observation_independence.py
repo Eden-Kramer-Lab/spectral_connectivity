@@ -143,7 +143,7 @@ def test_jackknife_over_trials_is_allowed_with_correlated_tapers():
     )
     trial = conn.jackknife("phase_lag_index", leave_out="trial")
     observation = conn.jackknife("phase_lag_index")
-    assert trial.n_observations == observation.n_observations == 4
+    assert trial.n_replicates == observation.n_replicates == 4
     np.testing.assert_array_equal(trial.standard_error, observation.standard_error)
     assert np.isfinite(trial.standard_error).any()
 

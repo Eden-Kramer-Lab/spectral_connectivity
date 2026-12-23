@@ -5006,7 +5006,7 @@ def test_connectivity_jackknife_recomputes_leave_one_out_measure():
 
     result = connectivity.jackknife("magnitude_squared_coherence")
 
-    assert result.n_observations == 12
+    assert result.n_replicates == 12
     # magnitude_squared_coherence is magnitude-*squared* coherence, so auto resolves to
     # the atanh(sqrt(.)) variance-stabilizing transform, not plain atanh.
     assert result.transformation == "fisher_squared"
@@ -5020,8 +5020,8 @@ def test_connectivity_jackknife_recomputes_leave_one_out_measure():
         _fisher_squared_coherence, observations
     )
     standard_error = 2 * np.sqrt(coherence) * (1 - coherence) * transformed_standard_error
-    # Student t on n_observations - 1 degrees of freedom, not the normal quantile.
-    critical_value = scipy.stats.t.ppf(0.975, df=result.n_observations - 1)
+    # Student t on n_replicates - 1 degrees of freedom, not the normal quantile.
+    critical_value = scipy.stats.t.ppf(0.975, df=result.n_replicates - 1)
 
     np.testing.assert_allclose(result.estimate[0, :, 0, 1], coherence, rtol=1e-10)
     assert np.all(result.standard_error[0, :, 0, 1] > 0)
@@ -5058,7 +5058,7 @@ def test_jackknife_leave_out_trial_recomputes_without_each_whole_trial():
     standard_error = 2 * np.sqrt(coherence) * (1 - coherence) * transformed_standard_error
     critical_value = scipy.stats.t.ppf(0.975, df=4)
 
-    assert result.n_observations == 5
+    assert result.n_replicates == 5
     np.testing.assert_allclose(result.estimate[0, :, 0, 1], coherence, rtol=1e-10)
     np.testing.assert_allclose(result.standard_error[0, :, 0, 1], standard_error, rtol=1e-8)
     np.testing.assert_allclose(

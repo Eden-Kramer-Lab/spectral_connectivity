@@ -249,10 +249,10 @@ def test_jackknife_leaves_out_only_kept_observations(dropped_trials, method):
     masked = Connectivity(coefficients, observation_weights=weights).jackknife(method)
     n_tapers = coefficients.shape[2]
     expected_counts = valid.sum(axis=1) * n_tapers
-    np.testing.assert_array_equal(np.ravel(masked.n_observations), expected_counts)
+    np.testing.assert_array_equal(np.ravel(masked.n_replicates), expected_counts)
     for window in range(coefficients.shape[0]):
         kept = Connectivity(coefficients[[window]][:, valid[window]]).jackknife(method)
-        assert kept.n_observations == expected_counts[window]
+        assert kept.n_replicates == expected_counts[window]
         for field in ("estimate", "bias_corrected", "standard_error"):
             np.testing.assert_allclose(
                 getattr(masked, field)[window],
@@ -281,13 +281,13 @@ def test_trial_jackknife_leaves_out_only_kept_trials(dropped_trials, method):
         method, leave_out="trial"
     )
     expected_counts = valid.sum(axis=1)
-    np.testing.assert_array_equal(np.ravel(masked.n_observations), expected_counts)
+    np.testing.assert_array_equal(np.ravel(masked.n_replicates), expected_counts)
     for window in range(coefficients.shape[0]):
         kept = Connectivity(
             coefficients[[window]][:, valid[window]],
             observation_weights=weights[[window]][:, valid[window]],
         ).jackknife(method, leave_out="trial")
-        assert kept.n_observations == expected_counts[window]
+        assert kept.n_replicates == expected_counts[window]
         for field in ("estimate", "bias_corrected", "standard_error"):
             np.testing.assert_allclose(
                 getattr(masked, field)[window],
@@ -320,7 +320,7 @@ def test_jackknife_skips_a_unit_dropped_everywhere():
     masked = Connectivity(coefficients, observation_weights=weights)
     kept = Connectivity(coefficients[:, 1:])
     result = masked.jackknife("magnitude_squared_coherence")
-    assert result.n_observations == 4
+    assert result.n_replicates == 4
     np.testing.assert_allclose(
         result.standard_error,
         kept.jackknife("magnitude_squared_coherence").standard_error,

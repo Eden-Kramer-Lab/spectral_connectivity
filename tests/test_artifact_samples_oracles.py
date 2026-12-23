@@ -368,7 +368,7 @@ def test_jackknife_equals_a_hand_computed_one_over_the_kept_units(recording, exp
                 np.testing.assert_allclose(
                     ours, theirs, rtol=1e-9, atol=1e-13, err_msg=f"{name} {index}"
                 )
-            assert np.all(np.asarray(result.n_observations)[index] == units.shape[0])
+            assert np.all(np.asarray(result.n_replicates)[index] == units.shape[0])
 
 
 @pytest.mark.parametrize("measure", PER_WINDOW_MEASURES)

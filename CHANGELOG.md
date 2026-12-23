@@ -797,7 +797,7 @@ The migration guide for code written against 2.x is
   yield a wrong canonical phase only when two lie within about `2 * pi / 74` of
   each other.
 - `Connectivity.jackknife` and `jackknife_confidence_interval` use a Student t
-  critical value with `n_observations - 1` degrees of freedom (Thomson & Chave
+  critical value with `n_replicates - 1` degrees of freedom (Thomson & Chave
   1991), not the normal quantile, which under-covers at small `n` (Monte Carlo
   coverage of a Gaussian mean at five observations: 0.95, against 0.88).
   `"auto"` selects `fisher_squared` for `partial_coherence` and `fisher` for

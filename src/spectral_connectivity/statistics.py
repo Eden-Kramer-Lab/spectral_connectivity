@@ -70,23 +70,19 @@ class JackknifeResult:
     confidence_interval : tuple of (lower, upper) arrays
         Confidence bounds on the original scale, formed on the transformed
         scale as ``estimate -/+ t * standard_error`` with the Student t
-        critical value on ``n_observations - 1`` degrees of freedom. For the
+        critical value on ``n_replicates - 1`` degrees of freedom. For the
         ``"circular"`` transformation the bounds are wrapped to ``(-pi, pi]``:
         ``lower > upper`` means the interval crosses ``+/-pi`` and is
         ``[lower, pi] U (-pi, upper]``, and a bin whose half-width reaches
         ``pi`` (the whole circle, phase unresolved) is reported as
         ``(-pi, pi)``.
-    n_observations : int or array of int
-        Number of leave-one-out replicates; the interval's critical value has
-        ``n_observations - 1`` degrees of freedom. From
-        :meth:`Connectivity.jackknife` it is the number of averaged
-        observations (``n_trials * n_tapers`` for ``trials_tapers``) with
-        ``leave_out="observation"`` and the number of trials with
-        ``leave_out="trial"``, so it is not always
-        ``Connectivity.n_observations``. Where observation weights drop
-        different observations in different bins (see
-        ``Connectivity.n_valid_observations``), one count per bin, an array
-        that broadcasts against the estimate.
+    n_replicates : int or array of int
+        Number of leave-one-out replicates, one per unit left out (see
+        ``leave_out_unit``); the interval's critical value has
+        ``n_replicates - 1`` degrees of freedom. Where observation weights
+        drop different units in different bins (see
+        ``Connectivity.n_valid_observations``), the number that count in each
+        bin, an array that broadcasts against the estimate.
     transformation : str
         Variance-stabilizing transformation used for the interval.
     replicates : array, shape (n_replicates, *estimate.shape), or None
@@ -177,7 +173,7 @@ class JackknifeResult:
     bias_corrected: NDArray[np.floating]
     standard_error: NDArray[np.floating]
     confidence_interval: tuple[NDArray[np.floating], NDArray[np.floating]]
-    n_observations: int | NDArray[np.integer]
+    n_replicates: int | NDArray[np.integer]
     transformation: str
     replicates: NDArray[np.floating] | None = None
     frequency_bands: Mapping[str, tuple[float, float]] | None = None
@@ -517,7 +513,7 @@ def jackknife_confidence_interval(
     ----------
     estimate : array, shape (...)
         Full-sample estimate of a real-valued measure.
-    leave_one_out : array, shape (n_observations, ...)
+    leave_one_out : array, shape (n_replicates, ...)
         Replicates with one observation omitted each, stacked on the first
         axis; the remaining axes must match ``estimate``. A NaN replicate is
         an undefined value of the measure and makes its element's interval
@@ -525,9 +521,9 @@ def jackknife_confidence_interval(
         ``replicate_is_valid`` instead.
     confidence_level : float, default=0.95
         Two-sided coverage of the interval, in (0, 1). The critical value is
-        the Student t quantile with ``n_observations - 1`` degrees of freedom,
+        the Student t quantile with ``n_replicates - 1`` degrees of freedom,
         the standard choice for a jackknife variance estimated from
-        ``n_observations`` replicates [1]_ [2]_; a normal quantile under-covers
+        ``n_replicates`` replicates [1]_ [2]_; a normal quantile under-covers
         when there are few replicates (about 0.88 instead of 0.95 at five).
     transformation : {"identity", "log", "fisher", "fisher_squared", "circular"}
         Scale on which the interval is formed. Log is appropriate for positive
@@ -560,7 +556,7 @@ def jackknife_confidence_interval(
         Estimate, bias-corrected estimate, standard error, and confidence
         bounds, all on the original scale and with the shape of ``estimate``.
         The standard error is converted back with the local delta method.
-        ``replicates`` is ``leave_one_out``. ``n_observations`` is the number
+        ``replicates`` is ``leave_one_out``. ``n_replicates`` is the number
         of replicates, or, with ``replicate_is_valid``, each element's count
         of the replicates it used (an array that broadcasts against
         ``estimate``; 0 where it is NaN for having too few).
@@ -625,10 +621,10 @@ def jackknife_confidence_interval(
         replicates.ndim != estimate_array.ndim + 1
         or replicates.shape[1:] != estimate_array.shape
     ):
-        msg = "leave_one_out must have shape (n_observations, *estimate.shape)."
+        msg = "leave_one_out must have shape (n_replicates, *estimate.shape)."
         raise ValueError(msg)
     if replicates.shape[0] < 2:
-        msg = "Jackknife inference requires at least 2 observations."
+        msg = "Jackknife inference requires at least 2 replicates."
         raise ValueError(msg)
     if replicate_is_valid is not None:
         replicate_is_valid = np.asarray(replicate_is_valid)
@@ -816,7 +812,7 @@ def _jackknife_interval(
         bias_corrected=inverse(bias_corrected_transformed),
         standard_error=np.abs(derivative) * transformed_standard_error,
         confidence_interval=(lower, upper),
-        n_observations=counts,
+        n_replicates=counts,
         transformation=transformation,
         replicates=replicates,
         interval_center=interval_center,
