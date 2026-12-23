@@ -1574,7 +1574,8 @@ class Connectivity:
         >>> import numpy as np
         >>> from spectral_connectivity import Connectivity
         >>> rng = np.random.default_rng(0)
-        >>> fourier_coefficients = rng.standard_normal((1, 5, 3, 16, 4)) + 0j
+        >>> shape = (1, 5, 3, 16, 4)
+        >>> fourier_coefficients = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
         >>> connectivity = Connectivity(fourier_coefficients)
         >>> coherence = connectivity.magnitude_squared_coherence()
         >>> connectivity.clear_cache()
