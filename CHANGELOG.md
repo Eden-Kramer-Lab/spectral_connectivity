@@ -275,6 +275,10 @@ The migration guide for code written against 2.x is
   keyword and position, only count the components returned.
   `canonical_coherence` keeps its released signature and gains no tuning
   setting.
+- The new settings of `Multitaper` (from `fft_workers` on) and `Connectivity`
+  (from `minimum_phase_max_iterations` on) are keyword-only, as are both
+  `minimum_phase_*` settings of `Connectivity.from_transform`. `Multitaper`'s
+  13 released parameters keep their positions.
 - `Connectivity.clear_cache()` releases the intermediates cached for reuse
   across measures (cross-spectral matrix, power, phase-lag moments, and the
   minimum-phase factorization with the Granger quantities derived from it) so

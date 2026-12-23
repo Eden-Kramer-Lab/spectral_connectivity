@@ -51,7 +51,7 @@ def _keyword_only_names(function):
 
 
 def test_multitaper_keeps_its_released_positional_order():
-    assert _positional_names(Multitaper)[:13] == [
+    assert _positional_names(Multitaper) == [
         "time_series",
         "sampling_frequency",
         "time_halfbandwidth_product",
@@ -66,6 +66,69 @@ def test_multitaper_keeps_its_released_positional_order():
         "n_time_samples_per_step",
         "is_low_bias",
     ]
+    assert {"fft_workers", "taper_weighting", "artifact_samples", "line_frequencies"} <= set(
+        _keyword_only_names(Multitaper)
+    )
+    with pytest.raises(TypeError, match="positional argument"):
+        Multitaper(
+            np.zeros((100, 1, 2)),
+            100,
+            3,
+            None,
+            None,
+            None,
+            None,
+            None,
+            0,
+            None,
+            None,
+            None,
+            True,
+            2,
+        )
+
+
+def test_connectivity_takes_only_the_released_number_of_positional_arguments():
+    """2.0.1 took six, the last two being blocks and dtype. dtype is fifth now,
+    and minimum_phase_tolerance stays sixth so that a released six-argument
+    call reaches the message about blocks
+    (test_blocks_in_its_released_position_is_rejected_with_its_own_message)."""
+    assert _positional_names(Connectivity) == [
+        "fourier_coefficients",
+        "expectation_type",
+        "frequencies",
+        "time",
+        "dtype",
+        "minimum_phase_tolerance",
+    ]
+    assert {
+        "minimum_phase_max_iterations",
+        "is_one_sided",
+        "observation_weights",
+        "observations_are_independent",
+        "time_bins_are_independent",
+        "time_bins_are_disjoint",
+        "half_bandwidth",
+        "is_exact_spectrum",
+    } <= set(_keyword_only_names(Connectivity))
+    coefficients = np.ones((1, 3, 2, 8, 2), dtype=complex)
+    with pytest.raises(TypeError, match="positional argument"):
+        Connectivity(coefficients, "trials_tapers", None, None, complex, 1e-8, 500)
+
+
+def test_from_transform_takes_the_minimum_phase_settings_by_keyword_only():
+    """New in 3.0, so its signature is set directly; its deprecated 2.x name
+    keeps taking them by position."""
+    assert _positional_names(Connectivity.from_transform) == [
+        "transform",
+        "expectation_type",
+        "dtype",
+    ]
+    assert _keyword_only_names(Connectivity.from_transform) == [
+        "minimum_phase_tolerance",
+        "minimum_phase_max_iterations",
+    ]
+    assert _keyword_only_names(Connectivity.from_multitaper) == []
 
 
 def test_multitaper_positional_call_binds_the_released_parameters():

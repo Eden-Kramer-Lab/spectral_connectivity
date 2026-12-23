@@ -2277,8 +2277,8 @@ def test_from_transform_supports_subclass_overriding_init():
                 frequencies,
                 time,
                 dtype,
-                minimum_phase_tolerance,
-                minimum_phase_max_iterations,
+                minimum_phase_tolerance=minimum_phase_tolerance,
+                minimum_phase_max_iterations=minimum_phase_max_iterations,
             )
             self.marker = "subclass"
 

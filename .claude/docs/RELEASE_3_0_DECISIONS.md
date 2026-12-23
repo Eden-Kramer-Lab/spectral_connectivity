@@ -23,6 +23,16 @@ Common wrapper settings remain explicit, flat keywords.
 The original proposal was reviewed against `master` at `0682eae` and the released
 `v2.0.1` tag on 2026-09-27.
 
+**Status, 2026-12-22: names and signatures settled before the 3.0 tag.** All were
+new since `v2.0.1`, so they changed directly, with no alias.
+
+- **Keyword-only settings (extends D11).** `Multitaper` after `is_low_bias`
+  (its 13 released parameters stay positional), `Connectivity` after
+  `minimum_phase_tolerance`, and `Connectivity.from_transform` after `dtype`.
+  2.0.1's `Connectivity` took six positional arguments, the last two being
+  `blocks` and `dtype`; `minimum_phase_tolerance` stays sixth only so that such
+  a call reaches the message about `blocks`. `from_multitaper` is unchanged.
+
 **Project planning document. Records accepted decisions and implementation status.**
 
 ## Recommendation

@@ -1329,13 +1329,15 @@ class Connectivity:
         frequencies: NDArray[np.floating] | None = None,
         time: NDArray[np.floating] | None = None,
         dtype: DTypeLike = xp.complex128,
+        # Accepted by position only so that 2.x's six-argument call (blocks,
+        # then dtype) still reaches the message about blocks.
         minimum_phase_tolerance: float = 1e-8,
+        *,
         minimum_phase_max_iterations: int = 500,
         is_one_sided: bool = False,
         observation_weights: NDArray[np.floating] | None = None,
         observations_are_independent: bool = True,
         time_bins_are_independent: bool = True,
-        *,
         time_bins_are_disjoint: bool = False,
         half_bandwidth: float | None = None,
         is_exact_spectrum: bool = False,
@@ -1714,7 +1716,8 @@ class Connectivity:
 
         .. deprecated:: 3.0
            Use :meth:`from_transform`, which takes the same arguments (the
-           first is named ``transform``) and builds the same instance.
+           first is named ``transform``, and the ``minimum_phase_*`` settings
+           are keyword-only) and builds the same instance.
            ``from_multitaper`` is removed in 4.0. Neither name calls the
            other, so a subclass that overrides ``from_multitaper`` must move
            the override, and its ``super()`` call, to ``from_transform``.
@@ -1765,6 +1768,7 @@ class Connectivity:
         transform: "SpectralTransform",
         expectation_type: str = "trials_tapers",
         dtype: Any = xp.complex128,
+        *,
         minimum_phase_tolerance: float = 1e-8,
         minimum_phase_max_iterations: int = 500,
     ) -> "Connectivity":

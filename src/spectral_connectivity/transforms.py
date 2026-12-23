@@ -2762,6 +2762,7 @@ class Multitaper(_WindowedFourierTransform):
         n_time_samples_per_window: int | None = None,
         n_time_samples_per_step: int | None = None,
         is_low_bias: bool = True,
+        *,
         fft_workers: int | None = None,
         taper_weighting: Literal["uniform", "eigen", "adaptive"] = "uniform",
         adaptive_max_iterations: int = 50,
