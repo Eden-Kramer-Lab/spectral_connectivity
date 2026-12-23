@@ -609,7 +609,7 @@ def test_jackknife_says_what_method_may_be(method, received):
     """A method that is not a name gets the wrappers' TypeError wording, not
     an AttributeError from str.startswith."""
     with pytest.raises(TypeError) as excinfo:
-        _jackknife_connectivity().jackknife(method)
+        _jackknife_connectivity().jackknife(method, leave_out="observation")
     assert str(excinfo.value) == (
         f"method must be a measure name (str), got {received}. Call "
         "spectral_connectivity.list_measures() to see the measure names, e.g. "
@@ -621,7 +621,7 @@ def test_jackknife_suggests_measure_names_for_an_unknown_one():
     """An unknown measure name gets the wrapper's suggestions and a pointer to
     list_measures()."""
     with pytest.raises(ValueError, match="jackknife can compute") as excinfo:
-        _jackknife_connectivity().jackknife("coherence")
+        _jackknife_connectivity().jackknife("coherence", leave_out="observation")
     message = str(excinfo.value)
     assert message.startswith(
         "'coherence' is not a connectivity measure jackknife can compute. "
@@ -649,7 +649,9 @@ def test_jackknife_echoes_an_invalid_confidence_level(confidence_level, monkeypa
     )
     with pytest.raises(ValueError, match="^" + re.escape(expected) + "$"):
         _jackknife_connectivity().jackknife(
-            "magnitude_squared_coherence", confidence_level=confidence_level
+            "magnitude_squared_coherence",
+            leave_out="observation",
+            confidence_level=confidence_level,
         )
 
 
@@ -674,7 +676,9 @@ def test_a_confidence_level_scalar_of_any_kind_is_accepted(confidence_level):
 def test_jackknife_names_the_expectation_type_to_build_with(expectation_type):
     """An expectation_type jackknife cannot use names the ones it can."""
     with pytest.raises(ValueError, match="leaves out one trial or taper") as excinfo:
-        _jackknife_connectivity(expectation_type).jackknife("magnitude_squared_coherence")
+        _jackknife_connectivity(expectation_type).jackknife(
+            "magnitude_squared_coherence", leave_out="observation"
+        )
     message = str(excinfo.value)
     assert "expectation_type='trials_tapers' (the default), 'trials', or 'tapers'" in message
     assert f"this one has expectation_type={expectation_type!r}" in message

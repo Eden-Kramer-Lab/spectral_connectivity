@@ -185,6 +185,14 @@ term is consistent with [the standard Welch interface](https://docs.scipy.org/do
 Likewise, missing `rank` on a different canonical estimator is not evidence that
 adding it would preserve that estimator's definition.
 
+**`Connectivity.jackknife(leave_out=...)`, owner's decision of 2026-12-22:**
+`leave_out` is a required keyword, like `kind` in `surrogate_test`. This
+replaces the earlier ruling, not recorded in this sheet, that the default
+`"observation"` stay unchanged. `"observation"` can give intervals that are too
+narrow when trials differ, and `frequency_bands` refuses it for tapers of the
+same samples, so no default suits both several trials and a single one. The
+method is absent from v2.0.1: no alias or deprecation.
+
 ## C. Additive fixes and documentation
 
 | ID | Topic | Recommended choice | Timing |

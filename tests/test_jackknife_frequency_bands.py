@@ -220,15 +220,16 @@ def test_band_jackknife_is_the_jackknife_of_band_reduced_trial_replicates(
             replicates[kept, window],
             transformation=_TRANSFORMATIONS[method],
         )
-        counts = np.broadcast_to(result.n_observations, result.estimate.shape)
+        counts = np.broadcast_to(result.n_replicates, result.estimate.shape)
         assert np.all(counts[window] == kept.sum())
         window_interval = JackknifeResult(
             estimate=result.estimate[window],
             bias_corrected=result.bias_corrected[window],
             standard_error=result.standard_error[window],
             confidence_interval=tuple(bound[window] for bound in result.confidence_interval),
-            n_observations=counts[window],
+            n_replicates=counts[window],
             transformation=result.transformation,
+            confidence_level=result.confidence_level,
         )
         _assert_same_interval(window_interval, expected, rtol=1e-11, atol=1e-14)
     if artifacts:
@@ -277,7 +278,7 @@ def test_replicates_are_the_measure_without_each_trial_or_observation(time_serie
     np.testing.assert_allclose(by_trial.replicates, np.stack(expected_by_trial), rtol=1e-12)
     # With expectation_type="trials" the observations are the trials.
     by_trials_expectation = _connectivity(time_series, expectation_type="trials")[1].jackknife(
-        "power", keep_replicates=True
+        "power", leave_out="observation", keep_replicates=True
     )
     np.testing.assert_allclose(
         by_trials_expectation.replicates,
@@ -338,6 +339,14 @@ def test_replicates_give_an_interval_for_a_custom_statistic(time_series):
     )
 
 
+def test_leave_out_has_no_default(time_series):
+    """The two units give intervals of different things, so the caller says
+    which."""
+    _, connectivity = _connectivity(time_series)
+    with pytest.raises(TypeError, match=r"missing 1 required .*'leave_out'"):
+        connectivity.jackknife("magnitude_squared_coherence")
+
+
 def test_replicates_are_kept_only_when_asked_for(time_series):
     """``replicates`` is None by default; asking for it changes nothing else.
     The result records the bands, in the order of its band axis, and
@@ -361,13 +370,36 @@ def test_replicates_are_kept_only_when_asked_for(time_series):
         "power", frequency_reduction="integral", one_sided=True, **kwargs
     )
     assert integral.frequency_reduction == "integral"
-    unbanded = connectivity.jackknife("power", frequency_reduction="integral")
+    unbanded = connectivity.jackknife("power", leave_out="observation")
     assert (unbanded.frequency_bands, unbanded.frequency_reduction) == (None, None)
     assert unbanded.leave_out == "observation"
     for value in ("yes", 1):
         with pytest.raises(TypeError, match="keep_replicates must be a bool") as error:
-            connectivity.jackknife("power", keep_replicates=value)
+            connectivity.jackknife("power", leave_out="observation", keep_replicates=value)
         assert "spectrum" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"frequency_reduction": "bogus"}, "must be either 'mean' or 'integral'"),
+        (
+            {"frequency_reduction": "bogus", "frequency_bands": _BANDS},
+            "must be either 'mean' or 'integral'",
+        ),
+        ({"frequency_reduction": "integral"}, "but frequency_bands is None"),
+    ],
+    ids=["unknown", "unknown with bands", "integral without bands"],
+)
+def test_frequency_reduction_is_checked_before_computing(
+    time_series, monkeypatch, kwargs, message
+):
+    """An unknown reduction is refused with or without bands, and an integral
+    without bands to integrate over, before the measure is computed."""
+    _, connectivity = _connectivity(time_series)
+    _refuse_computing(monkeypatch, "power")
+    with pytest.raises(ValueError, match=message):
+        connectivity.jackknife("power", leave_out="trial", **kwargs)
 
 
 @pytest.mark.parametrize("transformation", ["circular", "fisher"])
@@ -396,24 +428,34 @@ def test_two_replicates_keep_elements_in_which_both_count():
         result = jackknife_confidence_interval(
             estimate, replicates, replicate_is_valid=replicate_is_valid
         )
-    np.testing.assert_array_equal(result.n_observations, [2, 0])
+    np.testing.assert_array_equal(result.n_replicates, [2, 0])
     assert np.isfinite(result.standard_error[0])
     assert np.isnan(result.standard_error[1])
     plain = jackknife_confidence_interval(estimate[:1], replicates[:, :1])
     np.testing.assert_array_equal(result.standard_error[:1], plain.standard_error)
 
 
-def test_jackknife_result_is_built_from_its_original_fields():
-    """The fields added since the first 3.0 builds default to None."""
+def test_jackknife_result_is_built_by_keyword_and_compares_by_identity():
+    """Fields are keyword-only, the ones only some results have default to
+    None, and results of the same arrays are different objects: comparing
+    their fields would raise, as an array has no single truth value."""
     estimate = np.ones(3)
-    result = JackknifeResult(
-        estimate=estimate,
-        bias_corrected=estimate,
-        standard_error=estimate,
-        confidence_interval=(estimate, estimate),
-        n_observations=5,
-        transformation="identity",
-    )
+    fields = {
+        "estimate": estimate,
+        "bias_corrected": estimate,
+        "standard_error": estimate,
+        "confidence_interval": (estimate, estimate),
+        "n_replicates": 5,
+        "transformation": "identity",
+        "confidence_level": 0.95,
+    }
+    result = JackknifeResult(**fields)
+    with pytest.raises(TypeError, match="positional argument"):
+        JackknifeResult(*fields.values())
+    same_fields = JackknifeResult(**{**fields, "estimate": estimate.copy()})
+    assert result == result
+    assert result != same_fields
+    assert len({result, same_fields}) == 2
     assert (
         result.replicates,
         result.frequency_bands,
@@ -450,7 +492,8 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
     artifacts give back its interval, window by window: the mask keeps the
     replicates of units a window never had out of its interval. Without the
     mask every replicate counts everywhere, which is another interval in the
-    window with the gap."""
+    window with the gap. The level is the result's too: the function's default,
+    0.95, gives another interval."""
     data = time_series.copy()
     data[110:118, 2, 0] = np.nan  # a gap in trial 2, window 1
     # Bands leave out tapers only with one taper per trial.
@@ -461,7 +504,9 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
         leave_out=leave_out,
         frequency_bands=frequency_bands,
         keep_replicates=True,
+        confidence_level=0.8,
     )
+    assert result.confidence_level == 0.8
     assert not result.replicate_is_valid.all()
     np.testing.assert_array_equal(
         np.isnan(result.replicates).any(axis=0), np.isnan(result.estimate)
@@ -471,11 +516,27 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
         result.estimate,
         result.replicates,
         transformation=result.transformation,
+        interval_center=result.interval_center,
+        confidence_level=result.confidence_level,
         replicate_is_valid=result.replicate_is_valid,
     )
 
     _assert_same_interval(passed_back, result)
-    np.testing.assert_array_equal(passed_back.n_observations, result.n_observations)
+    assert passed_back.confidence_level == 0.8
+    np.testing.assert_array_equal(passed_back.n_replicates, result.n_replicates)
+    at_default_level = jackknife_confidence_interval(
+        result.estimate,
+        result.replicates,
+        transformation=result.transformation,
+        replicate_is_valid=result.replicate_is_valid,
+    )
+    assert at_default_level.confidence_level == 0.95
+    upper, default_upper = (
+        interval.confidence_interval[1] for interval in (result, at_default_level)
+    )
+    interval_exists = result.standard_error > 0
+    assert interval_exists.any()
+    assert (default_upper[interval_exists] > upper[interval_exists]).all()
     unmasked = jackknife_confidence_interval(
         result.estimate, result.replicates, transformation=result.transformation
     )
@@ -509,7 +570,7 @@ def test_a_replicate_the_measure_leaves_undefined_makes_the_interval_nan():
         result.estimate, result.replicates, transformation=result.transformation
     )
 
-    assert passed_back.n_observations == 5
+    assert passed_back.n_replicates == 5
     assert np.isnan(passed_back.standard_error[element])
     for bound in passed_back.confidence_interval:
         assert np.isnan(bound[element])
@@ -524,7 +585,7 @@ def test_a_nan_replicate_is_not_an_interval_of_the_others():
         np.array([np.nan, 0.25, 0.25, 0.25, 0.25]),
         transformation="fisher_squared",
     )
-    assert result.n_observations == 5
+    assert result.n_replicates == 5
     assert np.isnan(result.standard_error)
     assert all(np.isnan(bound) for bound in result.confidence_interval)
 
@@ -564,7 +625,7 @@ def test_replicates_that_do_not_count_are_left_out_element_by_element():
             expected.confidence_interval[0][0],
             rtol=1e-14,
         )
-    assert result.n_observations.tolist() == [6, 4, 0, 0]
+    assert result.n_replicates.tolist() == [6, 4, 0, 0]
     assert np.isnan(result.standard_error[2:]).all()
     assert np.isnan(result.confidence_interval[1][2:]).all()
 
@@ -587,7 +648,9 @@ def test_bands_refuse_leaving_out_tapers(time_series, monkeypatch, expectation_t
 
     _refuse_computing(monkeypatch, "magnitude_squared_coherence")
     with pytest.raises(ValueError, match=r"^jackknife\(frequency_bands=\.\.\.\)") as error:
-        connectivity.jackknife("magnitude_squared_coherence", frequency_bands=_BANDS)
+        connectivity.jackknife(
+            "magnitude_squared_coherence", leave_out="observation", frequency_bands=_BANDS
+        )
 
     message = str(error.value)
     assert "cannot leave out one taper at a time" in message
@@ -615,7 +678,7 @@ def test_one_taper_per_trial_is_a_trial_whatever_the_independence_flag():
     connectivity = Connectivity(coefficients, observations_are_independent=False)
     bands = {"low": (0.05, 0.2)}
     by_observation = connectivity.jackknife(
-        "magnitude_squared_coherence", frequency_bands=bands
+        "magnitude_squared_coherence", leave_out="observation", frequency_bands=bands
     )
     by_trial = connectivity.jackknife(
         "magnitude_squared_coherence", leave_out="trial", frequency_bands=bands
@@ -632,7 +695,7 @@ def test_two_trials_have_no_band_jackknife(time_series):
             "magnitude_squared_coherence", leave_out="trial", frequency_bands=_BANDS
         )
     assert "has no valid jackknife with fewer than 3 trials" in str(error.value)
-    assert "Keep leave_out='observation'" not in str(error.value)
+    assert "Pass leave_out='observation'" not in str(error.value)
     # Welch segments may be left out one at a time instead.
     welch = Connectivity.from_transform(
         Welch(time_series[:, :2], sampling_frequency=_SAMPLING_FREQUENCY, segment_duration=0.5)
@@ -641,7 +704,7 @@ def test_two_trials_have_no_band_jackknife(time_series):
         welch.jackknife(
             "magnitude_squared_coherence", leave_out="trial", frequency_bands=_BANDS
         )
-    assert "Keep leave_out='observation' to leave out one segment" in str(error.value)
+    assert "Pass leave_out='observation' to leave out one segment" in str(error.value)
 
 
 @pytest.mark.parametrize(
@@ -664,13 +727,16 @@ def test_the_method_and_bands_are_checked_before_the_taper_refusal(
     time_series, monkeypatch, method, frequency_bands, frequency_reduction, match
 ):
     """A request that fails for its method or bands says so, rather than
-    giving the taper refusal (default leave_out), whose advice would not help;
-    nothing is computed first."""
+    giving the taper refusal (``leave_out="observation"``), whose advice would
+    not help; nothing is computed first."""
     _, connectivity = _connectivity(time_series)
     _refuse_computing(monkeypatch, method)
     with pytest.raises(ValueError, match=match):
         connectivity.jackknife(
-            method, frequency_bands=frequency_bands, frequency_reduction=frequency_reduction
+            method,
+            leave_out="observation",
+            frequency_bands=frequency_bands,
+            frequency_reduction=frequency_reduction,
         )
 
 
@@ -700,6 +766,7 @@ def test_bands_accept_observations_that_are_whole_trials(time_series):
 
     by_observation = connectivity.jackknife(
         "magnitude_squared_coherence",
+        leave_out="observation",
         frequency_bands=_BANDS,
         keep_replicates=True,
     )
@@ -775,7 +842,10 @@ def test_welch_segments_are_left_out_one_at_a_time_for_bands(time_series, segmen
     assert connectivity.observations_are_time_segments
 
     result = connectivity.jackknife(
-        "magnitude_squared_coherence", frequency_bands=_BANDS, keep_replicates=True
+        "magnitude_squared_coherence",
+        leave_out="observation",
+        frequency_bands=_BANDS,
+        keep_replicates=True,
     )
 
     coefficients = to_host(welch.fft())  # (1, n_trials, n_segments, n_fft, n_signals)
@@ -797,7 +867,7 @@ def test_welch_segments_are_left_out_one_at_a_time_for_bands(time_series, segmen
         replicates,
         transformation="fisher_squared",
     )
-    assert result.n_observations == observations.shape[1] == _N_TRIALS * welch.n_segments
+    assert result.n_replicates == observations.shape[1] == _N_TRIALS * welch.n_segments
     np.testing.assert_allclose(result.replicates, replicates, rtol=1e-12, equal_nan=True)
     np.testing.assert_allclose(
         result.standard_error, expected.standard_error, rtol=1e-11, equal_nan=True
@@ -813,7 +883,9 @@ def test_coefficients_passed_directly_are_taken_as_tapers_unless_stated(time_ser
     direct = Connectivity(coefficients, frequencies=welch.frequencies)
     assert not direct.observations_are_time_segments
     with pytest.raises(ValueError, match="cannot leave out one taper at a time") as error:
-        direct.jackknife("magnitude_squared_coherence", frequency_bands=_BANDS)
+        direct.jackknife(
+            "magnitude_squared_coherence", leave_out="observation", frequency_bands=_BANDS
+        )
     assert "Connectivity.from_transform(Welch(...))" in str(error.value)
     assert "observations_are_time_segments=True" in str(error.value)
 
@@ -821,9 +893,13 @@ def test_coefficients_passed_directly_are_taken_as_tapers_unless_stated(time_ser
         coefficients, frequencies=welch.frequencies, observations_are_time_segments=True
     )
     np.testing.assert_array_equal(
-        stated.jackknife("magnitude_squared_coherence", frequency_bands=_BANDS).standard_error,
+        stated.jackknife(
+            "magnitude_squared_coherence", leave_out="observation", frequency_bands=_BANDS
+        ).standard_error,
         Connectivity.from_transform(welch)
-        .jackknife("magnitude_squared_coherence", frequency_bands=_BANDS)
+        .jackknife(
+            "magnitude_squared_coherence", leave_out="observation", frequency_bands=_BANDS
+        )
         .standard_error,
     )
 
@@ -889,7 +965,9 @@ def test_welch_segment_band_intervals_cover(segment_overlap, allowance):
     in_band = (frequencies >= 4) & (frequencies <= 10)
 
     result = connectivity.jackknife(
-        "magnitude_squared_coherence", frequency_bands={"low": (4, 10)}
+        "magnitude_squared_coherence",
+        leave_out="observation",
+        frequency_bands={"low": (4, 10)},
     )
 
     target = coherence[in_band].mean()
@@ -897,7 +975,7 @@ def test_welch_segment_band_intervals_cover(segment_overlap, allowance):
     coverage, limit = replicate_mean_and_limit(
         ((lower <= target) & (target <= upper)).astype(float)
     )
-    assert result.n_observations == welch.n_segments
+    assert result.n_replicates == welch.n_segments
     assert abs(coverage - 0.95) <= limit + allowance, coverage
 
 
@@ -1022,7 +1100,7 @@ def test_band_intervals_cover_with_trials_and_not_with_tapers():
             band_means(by_taper.replicates, axis=2),
             transformation=by_trial.transformation,
         )
-        assert by_taper.n_observations == n_trials * 5
+        assert by_taper.n_replicates == n_trials * 5
         for band, name in enumerate(bands):
             covered = {}
             for units, interval in (("trial", by_trial), ("taper", taper_interval)):
@@ -1224,7 +1302,7 @@ def test_circular_band_mean_of_phase_near_pi_with_trials_expectation():
     bands = _bands_for(n_fft)
 
     result = connectivity.jackknife(
-        "coherence_phase", frequency_bands=bands, keep_replicates=True
+        "coherence_phase", leave_out="observation", frequency_bands=bands, keep_replicates=True
     )
 
     estimate, replicates = _oracle_band_values(
@@ -1326,7 +1404,7 @@ def test_a_trial_dropped_from_every_window_gives_no_replicate():
         np.delete(x, 2, axis=1), "magnitude_squared_coherence", bands
     )
     assert result.replicates.shape[0] == _N_TRIALS - 1
-    assert np.all(np.asarray(result.n_observations) == _N_TRIALS - 1)
+    assert np.all(np.asarray(result.n_replicates) == _N_TRIALS - 1)
     np.testing.assert_allclose(result.replicates, replicates, rtol=1e-11, equal_nan=True)
 
 
@@ -1425,7 +1503,10 @@ def test_a_band_with_an_edge_invalid_bin_is_nan_in_every_replicate():
 
     # A time bin without support keeps no trial: it is NaN, without a warning.
     result = connectivity.jackknife(
-        "magnitude_squared_coherence", frequency_bands=bands, keep_replicates=True
+        "magnitude_squared_coherence",
+        leave_out="observation",
+        frequency_bands=bands,
+        keep_replicates=True,
     )
 
     estimate, replicates = _oracle_band_values(
@@ -1463,7 +1544,7 @@ def test_one_taper_per_trial_with_artifacts_observation_equals_trial():
         "frequency_reduction": "integral",
         "keep_replicates": True,
     }
-    by_observation = connectivity.jackknife("power", **kwargs)
+    by_observation = connectivity.jackknife("power", leave_out="observation", **kwargs)
     by_trial = connectivity.jackknife("power", leave_out="trial", **kwargs)
     assert not by_trial.replicate_is_valid[1, 1].any()
     assert not by_trial.replicate_is_valid[3, 0].any()
@@ -1704,7 +1785,7 @@ def test_an_unknown_interval_center_is_refused(time_series):
     with pytest.raises(
         ValueError, match="interval_center must be 'estimate' or 'bias_corrected'"
     ):
-        connectivity.jackknife("power", interval_center="median")
+        connectivity.jackknife("power", leave_out="observation", interval_center="median")
     with pytest.raises(ValueError, match="interval_center must be"):
         jackknife_confidence_interval(np.ones(2), np.ones((3, 2)), interval_center="median")
 
@@ -2039,7 +2120,7 @@ def test_replicates_give_a_statistic_across_windows_with_different_trials():
         ]
     )
     standard_error = np.sqrt(4 / 5 * np.sum((deleted - deleted.mean(axis=0)) ** 2, axis=0))
-    assert from_replicates.n_observations == 5
+    assert from_replicates.n_replicates == 5
     np.testing.assert_allclose(from_replicates.standard_error, standard_error, rtol=1e-10)
     # Three of the five replicates, as NaN in the others left, are not enough.
     three = np.sqrt(2 / 3 * np.sum((deleted[2:] - deleted[2:].mean(axis=0)) ** 2, axis=0))
@@ -2088,7 +2169,7 @@ def test_a_statistic_of_two_windows_counts_the_trials_either_window_has():
         difference(contributing.estimate),
         np.stack([difference(r) for r in contributing.replicates]),
     )
-    np.testing.assert_array_equal(of_either.n_observations, 5)
+    np.testing.assert_array_equal(of_either.n_replicates, 5)
     np.testing.assert_allclose(of_either.standard_error, expected.standard_error, rtol=1e-10)
     for bound, expected_bound in zip(
         of_either.confidence_interval, expected.confidence_interval, strict=True
@@ -2096,7 +2177,7 @@ def test_a_statistic_of_two_windows_counts_the_trials_either_window_has():
         np.testing.assert_allclose(bound, expected_bound, rtol=1e-10)
 
     of_all = jackknife_confidence_interval(difference(result.estimate), replicates)
-    assert of_all.n_observations == 8
+    assert of_all.n_replicates == 8
     width, expected_width = (
         r.confidence_interval[1] - r.confidence_interval[0] for r in (of_all, expected)
     )
@@ -2147,7 +2228,7 @@ def test_replicate_is_valid_broadcasts_against_the_replicates():
     result = jackknife_confidence_interval(
         estimate, replicates, replicate_is_valid=replicate_is_valid
     )
-    np.testing.assert_array_equal(result.n_observations, [[6], [5]])
+    np.testing.assert_array_equal(result.n_replicates, [[6], [5]])
     np.testing.assert_array_equal(
         result.standard_error[1],
         jackknife_confidence_interval(estimate[1], replicates[1:, 1]).standard_error,
@@ -2168,7 +2249,7 @@ def test_a_mask_shared_by_the_replicates_counts_each_of_them(shape):
         estimate, replicates, replicate_is_valid=np.broadcast_to(marked, shape)
     )
     unmasked = jackknife_confidence_interval(estimate[:3], replicates[:, :3])
-    np.testing.assert_array_equal(result.n_observations, [5, 5, 5, 0])
+    np.testing.assert_array_equal(result.n_replicates, [5, 5, 5, 0])
     np.testing.assert_allclose(result.standard_error[:3], unmasked.standard_error, rtol=1e-12)
     for bound, expected in zip(
         result.confidence_interval, unmasked.confidence_interval, strict=True
@@ -2183,20 +2264,20 @@ def test_the_result_records_the_unit_each_replicate_left_out(time_series):
     multitaper, tapers = _connectivity(time_series)
     assert multitaper.n_tapers > 1
     units = {
-        "tapers": tapers.jackknife("power", one_sided=True),
+        "tapers": tapers.jackknife("power", leave_out="observation", one_sided=True),
         "trials": tapers.jackknife("power", leave_out="trial", one_sided=True),
         "one taper per trial": _connectivity(time_series, n_tapers=1)[1].jackknife(
-            "power", one_sided=True
+            "power", leave_out="observation", one_sided=True
         ),
         "trials expectation": _connectivity(time_series, expectation_type="trials")[
             1
-        ].jackknife("power", one_sided=True),
+        ].jackknife("power", leave_out="observation", one_sided=True),
         "taper expectation": _connectivity(time_series, expectation_type="tapers")[
             1
-        ].jackknife("power", one_sided=True),
+        ].jackknife("power", leave_out="observation", one_sided=True),
         "segments": Connectivity.from_transform(
             Welch(time_series, sampling_frequency=_SAMPLING_FREQUENCY, segment_duration=0.5)
-        ).jackknife("power", one_sided=True),
+        ).jackknife("power", leave_out="observation", one_sided=True),
     }
     assert {
         name: (result.leave_out, result.leave_out_unit) for name, result in units.items()
@@ -2284,7 +2365,9 @@ def test_a_measure_without_a_frequency_axis_is_refused_for_bands(anti_phase_conn
     shape = (1, 5, 1, 16, 2)
     with pytest.raises(ValueError, match=r"of shape \(1,\), has no axis of its 9 frequencies"):
         scalar(rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).jackknife(
-            "one_number_per_window", frequency_bands={"low": (0.05, 0.2)}
+            "one_number_per_window",
+            leave_out="observation",
+            frequency_bands={"low": (0.05, 0.2)},
         )
 
 
@@ -2621,7 +2704,9 @@ def test_reassigned_coefficients_are_not_taken_as_segments(time_series):
             connectivity.fourier_coefficients = assigned
         assert not connectivity.observations_are_time_segments
         with pytest.raises(ValueError, match="cannot leave out one taper at a time"):
-            connectivity.jackknife("magnitude_squared_coherence", frequency_bands=_BANDS)
+            connectivity.jackknife(
+                "magnitude_squared_coherence", leave_out="observation", frequency_bands=_BANDS
+            )
     # Once reset, a further assignment has nothing to say.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -2631,7 +2716,9 @@ def test_reassigned_coefficients_are_not_taken_as_segments(time_series):
         segments[:, ::-1], frequencies=welch.frequencies, observations_are_time_segments=True
     )
     assert (
-        stated.jackknife("magnitude_squared_coherence", frequency_bands=_BANDS).leave_out_unit
+        stated.jackknife(
+            "magnitude_squared_coherence", leave_out="observation", frequency_bands=_BANDS
+        ).leave_out_unit
         == "segment"
     )
 

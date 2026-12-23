@@ -585,7 +585,11 @@ sets the null, so choose it for the question:
   every window of a trial shares its draw, and one recording in overlapping
   windows is refused. `Connectivity.from_transform` records whether the
   windows overlap; for coefficients passed directly, pass
-  `time_bins_are_disjoint=True` if they do not.
+  `time_bins_are_disjoint=True` if they do not. The units are counted in each
+  window: where `artifact_samples` leaves a window one trial, it is not tested
+  (NaN p-values, with a warning), and a window left few trials can dominate
+  the family maximum under `"conjugation"`, so `fwer_axis=(1, 2, 3)` then
+  corrects each window on its own.
 
 Here signal 1 is signal 0 delayed by 3 samples (6 ms) and signal 2 is
 independent:
@@ -820,7 +824,11 @@ at moderate or strong coherence. (Welch segments, which are not tapers of the
 same samples, may be left out one at a time.)
 
 ```python
->>> connectivity.jackknife("magnitude_squared_coherence", frequency_bands={"beta": (16, 24)})
+>>> connectivity.jackknife(
+...     "magnitude_squared_coherence",
+...     leave_out="observation",
+...     frequency_bands={"beta": (16, 24)},
+... )
 Traceback (most recent call last):
 ...
 ValueError: jackknife(frequency_bands=...) cannot leave out one taper at a time (leave_out='observation' with expectation_type='trials_tapers'): ...
@@ -849,7 +857,7 @@ so neither the log nor the `atanh` scale of a coherence applies to it.
 
 ```
 
-Do not average replicates from the default `leave_out="observation"` over
+Do not average replicates from `leave_out="observation"` over
 frequencies: they leave out tapers, and the interval comes out too narrow.
 `result.leave_out_unit` records what each replicate left out (`"trial"`,
 `"taper"` or `"segment"`).
@@ -874,8 +882,10 @@ bounds into a measure's range as `Connectivity.jackknife` does: with
 `interval_center="bias_corrected"` the method clips its bounds to the
 measure's value range (a Granger interval that falls below 0 becomes
 `[0, 0]`, with a warning: it says nothing about the measure's size, so use
-the default center there). To match it from saved replicates, pass `result.transformation`
-and `result.interval_center` and clip the bounds the same way.
+the default center there). To match it from saved replicates, pass
+`transformation=result.transformation`, `interval_center=result.interval_center`,
+`confidence_level=result.confidence_level` and
+`replicate_is_valid=result.replicate_is_valid`, and clip the bounds the same way.
 
 ## Select a frequency range
 

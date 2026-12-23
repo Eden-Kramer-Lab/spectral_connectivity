@@ -171,6 +171,13 @@ class _BandBins(NamedTuple):
     weights: NDArray[np.floating] | None
 
 
+def _validate_frequency_reduction(frequency_reduction: object) -> None:
+    """Reject a ``frequency_reduction`` other than ``"mean"`` or ``"integral"``."""
+    if frequency_reduction not in {"mean", "integral"}:
+        msg = "frequency_reduction must be either 'mean' or 'integral'."
+        raise ValueError(msg)
+
+
 def _band_masks(
     frequencies: NDArray[np.floating],
     frequency_bands: Mapping[str, tuple[float, float]],
@@ -204,9 +211,7 @@ def _band_masks(
         shape ``(n_frequencies,)``, and the bounds are as resolved by
         :func:`_frequency_interval_mask`.
     """
-    if frequency_reduction not in {"mean", "integral"}:
-        msg = "frequency_reduction must be either 'mean' or 'integral'."
-        raise ValueError(msg)
+    _validate_frequency_reduction(frequency_reduction)
     if not isinstance(frequency_bands, Mapping) or len(frequency_bands) == 0:  # type: ignore[redundant-expr]  # user input
         msg = "frequency_bands must be a non-empty mapping of names to bounds."
         raise ValueError(msg)

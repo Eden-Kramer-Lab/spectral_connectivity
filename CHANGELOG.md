@@ -151,7 +151,12 @@ The migration guide for code written against 2.x is
   whole trials (and averaged non-overlapping time windows), never single
   tapers or overlapping windows, so they need 2 or more of them and refuse a
   single independent unit (one trial with no averaged non-overlapping
-  windows).
+  windows). They count the units in each bin: where `observation_weights`
+  (such as those of `Multitaper(artifact_samples=...)`) leave a window a
+  single trial, that window is not tested (NaN p-values, with a warning) and
+  is in no family's maximum, and weights that leave every bin fewer than 2
+  are refused. The warning about few distinct conjugations counts the
+  tested bin with fewest units.
 - `Connectivity` takes and exposes `half_bandwidth`, which
   `Connectivity.from_transform` reads from a transform's optional
   `half_bandwidth` attribute; `Multitaper.half_bandwidth` is
@@ -166,14 +171,16 @@ The migration guide for code written against 2.x is
   `True`; it is `False` for coefficients passed directly unless stated (and
   after reassigning coefficients with another number of windows), so their
   trials are the units.
-- `Connectivity.jackknife(method, leave_out="trial")` leaves out whole trials
-  (all their tapers) instead of single trial-taper observations, so the
-  interval includes the variability between trials; the default interval is
-  too narrow when coupling varies across trials. It needs an expectation that
-  averages trials and at least 3 trials, and is allowed when the tapers within
-  a trial are correlated. The default (`"observation"`) is unchanged, except
-  that with one taper per trial and `observations_are_independent=False` it is
-  now computed rather than refused, since its units are then whole trials.
+- `Connectivity.jackknife(method, leave_out=...)` requires `leave_out`, which
+  says what each replicate leaves out; it has no default, since the choice
+  changes what the interval includes. `"trial"`, for recordings of several
+  trials, leaves out whole trials (all their tapers), so the interval includes
+  the variability between trials. It needs an expectation that averages trials
+  and at least 3 trials, and is allowed when the tapers within a trial are
+  correlated. `"observation"`, for a single trial, leaves out one trial-taper
+  observation; its interval is too narrow when coupling varies across trials.
+  With one taper per trial its units are whole trials, so it is allowed with
+  `observations_are_independent=False`.
 - `Connectivity.jackknife(method, frequency_bands={name: (low, high)},
   frequency_reduction="mean")` gives intervals for band statistics: the
   measure of the data and of every leave-one-out replicate is reduced to the
@@ -196,7 +203,8 @@ The migration guide for code written against 2.x is
   with a warning if it was `True`). `delay` is reduced on the bins of its `frequency_range`, as in
   the wrappers, and is refused with a `frequency_resolution` wider than its
   bin spacing, which leaves the bins between the ones it keeps NaN, so that
-  every band would be NaN.
+  every band would be NaN. An unknown `frequency_reduction`, or `"integral"`
+  without `frequency_bands`, raises `ValueError`.
   `transformation="circular"` makes the band mean circular for
   a measure the package does not know to be a phase. A band integral that
   reaches the last bin's cell of one-sided coefficients passed directly is
@@ -216,15 +224,16 @@ The migration guide for code written against 2.x is
   that mask and forms each element's interval from the replicates that count
   in it, with a Student t critical value on their count less one; passing a
   jackknife's `estimate`, `replicates` and `replicate_is_valid` back, with its
-  `transformation` and `interval_center`, reproduces its interval except
-  where `Connectivity.jackknife` clipped a bound into the measure's range. A
-  NaN replicate that counts still makes its
-  element's interval NaN. `JackknifeResult` also gains `frequency_bands` (the
+  `transformation`, `interval_center` and `confidence_level`, reproduces its
+  interval except where `Connectivity.jackknife` clipped a bound into the
+  measure's range. A NaN replicate that counts still makes its element's
+  interval NaN. `JackknifeResult` also gains `frequency_bands` (the
   mapping that names the band axis), `frequency_reduction`, `leave_out` (the
   keyword as passed), `leave_out_unit` (what one replicate left out:
-  `"trial"`, `"taper"` or `"segment"`) and `interval_center`; the seven new
-  fields default to `None`, and `jackknife_confidence_interval` sets
-  `replicates` to its input.
+  `"trial"`, `"taper"` or `"segment"`), `interval_center` and
+  `confidence_level` (the level as passed). `n_replicates` counts the
+  replicates, and `jackknife_confidence_interval` sets `replicates` to its
+  input of that name.
 - `Connectivity.jackknife(..., interval_center="bias_corrected")`, and the
   same keyword of `jackknife_confidence_interval`, center the interval on the
   jackknife's bias-corrected estimate (on the transformed scale, same
@@ -792,7 +801,7 @@ The migration guide for code written against 2.x is
   yield a wrong canonical phase only when two lie within about `2 * pi / 74` of
   each other.
 - `Connectivity.jackknife` and `jackknife_confidence_interval` use a Student t
-  critical value with `n_observations - 1` degrees of freedom (Thomson & Chave
+  critical value with `n_replicates - 1` degrees of freedom (Thomson & Chave
   1991), not the normal quantile, which under-covers at small `n` (Monte Carlo
   coverage of a Gaussian mean at five observations: 0.95, against 0.88).
   `"auto"` selects `fisher_squared` for `partial_coherence` and `fisher` for

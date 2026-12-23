@@ -2675,7 +2675,7 @@ def test_jackknife_requires_three_observations():
     connectivity = Connectivity(rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
     # One taper per trial: the observations left out are trials.
     with pytest.raises(ValueError, match="at least 3 trials, got 2"):
-        connectivity.jackknife("magnitude_squared_coherence")
+        connectivity.jackknife("magnitude_squared_coherence", leave_out="observation")
 
 
 def test_jackknife_rejects_structured_result_measures():
@@ -2685,7 +2685,9 @@ def test_jackknife_rejects_structured_result_measures():
     shape = (1, 6, 2, 16, 3)
     connectivity = Connectivity(rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
     with pytest.raises(TypeError, match="real array result"):
-        connectivity.jackknife("canonical_coherency", group_labels=np.array([0, 0, 1]))
+        connectivity.jackknife(
+            "canonical_coherency", leave_out="observation", group_labels=np.array([0, 0, 1])
+        )
 
 
 @pytest.mark.parametrize(
@@ -2712,9 +2714,9 @@ def test_jackknife_auto_transformation_matches_the_measure_range(measure, expect
         # White noise has no resolvable phase, so the circular interval spans
         # the whole circle and is reported as such.
         with pytest.warns(UserWarning, match="covers the whole circle"):
-            result = connectivity.jackknife(measure)
+            result = connectivity.jackknife(measure, leave_out="observation")
     else:
-        result = connectivity.jackknife(measure)
+        result = connectivity.jackknife(measure, leave_out="observation")
     assert result.transformation == expected
 
 
@@ -2754,7 +2756,7 @@ def test_jackknife_warns_only_for_off_diagonal_saturation(method, transformation
     assert expected > n_frequencies
 
     with pytest.warns(UserWarning, match="saturated coherence") as record:
-        result = connectivity.jackknife(method)
+        result = connectivity.jackknife(method, leave_out="observation")
 
     assert result.transformation == transformation
     assert len(record) == 1
@@ -2774,7 +2776,7 @@ def test_jackknife_rejects_public_non_measure_methods(method):
     with pytest.raises(
         ValueError, match="is not a connectivity measure jackknife can compute"
     ):
-        connectivity.jackknife(method)
+        connectivity.jackknife(method, leave_out="observation")
 
 
 class _UfuncWhereRejectingNamespace:
@@ -4652,7 +4654,7 @@ def test_jackknife_of_a_nonnegative_magnitude_stays_in_its_range(
     Regression: 94% of imaginary-coherence lower bounds and 31% of its
     bias-corrected estimates were negative (down to -0.7) on this data.
     """
-    result = weakly_coupled_connectivity.jackknife(method)
+    result = weakly_coupled_connectivity.jackknife(method, leave_out="observation")
     lower, upper = result.confidence_interval
     assert result.transformation == "fisher"
     assert np.nanmin(lower) >= 0.0
@@ -4664,7 +4666,7 @@ def test_jackknife_fisher_stays_signed_for_a_signed_measure(weakly_coupled_conne
     """An explicit Fisher interval on a signed measure in [-1, 1] must keep its
     negative bounds; only the non-negative magnitudes are clamped at 0."""
     result = weakly_coupled_connectivity.jackknife(
-        "imaginary_coherency", transformation="fisher"
+        "imaginary_coherency", leave_out="observation", transformation="fisher"
     )
     lower, _ = result.confidence_interval
     assert np.nanmin(lower[..., 0, 1]) < 0.0
@@ -5004,9 +5006,9 @@ def test_connectivity_jackknife_recomputes_leave_one_out_measure():
     )
     connectivity = Connectivity(coefficients)
 
-    result = connectivity.jackknife("magnitude_squared_coherence")
+    result = connectivity.jackknife("magnitude_squared_coherence", leave_out="observation")
 
-    assert result.n_observations == 12
+    assert result.n_replicates == 12
     # magnitude_squared_coherence is magnitude-*squared* coherence, so auto resolves to
     # the atanh(sqrt(.)) variance-stabilizing transform, not plain atanh.
     assert result.transformation == "fisher_squared"
@@ -5020,8 +5022,8 @@ def test_connectivity_jackknife_recomputes_leave_one_out_measure():
         _fisher_squared_coherence, observations
     )
     standard_error = 2 * np.sqrt(coherence) * (1 - coherence) * transformed_standard_error
-    # Student t on n_observations - 1 degrees of freedom, not the normal quantile.
-    critical_value = scipy.stats.t.ppf(0.975, df=result.n_observations - 1)
+    # Student t on n_replicates - 1 degrees of freedom, not the normal quantile.
+    critical_value = scipy.stats.t.ppf(0.975, df=result.n_replicates - 1)
 
     np.testing.assert_allclose(result.estimate[0, :, 0, 1], coherence, rtol=1e-10)
     assert np.all(result.standard_error[0, :, 0, 1] > 0)
@@ -5058,7 +5060,7 @@ def test_jackknife_leave_out_trial_recomputes_without_each_whole_trial():
     standard_error = 2 * np.sqrt(coherence) * (1 - coherence) * transformed_standard_error
     critical_value = scipy.stats.t.ppf(0.975, df=4)
 
-    assert result.n_observations == 5
+    assert result.n_replicates == 5
     np.testing.assert_allclose(result.estimate[0, :, 0, 1], coherence, rtol=1e-10)
     np.testing.assert_allclose(result.standard_error[0, :, 0, 1], standard_error, rtol=1e-8)
     np.testing.assert_allclose(
@@ -5174,7 +5176,7 @@ def test_jackknife_leave_out_trial_requires_three_trials(
     with pytest.raises(ValueError, match="at least 3 trials, got 2") as error:
         connectivity.jackknife("magnitude_squared_coherence", leave_out="trial")
     message = str(error.value)
-    assert ("Keep leave_out='observation'" in message) is suggests_observation
+    assert ("Pass leave_out='observation'" in message) is suggests_observation
     assert ("Collect at least 3 trials" in message) is not suggests_observation
 
 
@@ -5191,7 +5193,7 @@ def test_connectivity_jackknife_documents_and_accepts_fisher_squared():
     assert "fisher_squared" in get_args(annotation)
     assert "fisher_squared" in (Connectivity.jackknife.__doc__ or "")
     result = Connectivity(coefficients).jackknife(
-        "magnitude_squared_coherence", transformation="fisher_squared"
+        "magnitude_squared_coherence", leave_out="observation", transformation="fisher_squared"
     )
     assert result.transformation == "fisher_squared"
 
@@ -5215,7 +5217,7 @@ def test_connectivity_jackknife_auto_uses_log_power_and_rejects_complex_result()
     )
     connectivity = Connectivity(coefficients)
 
-    power = connectivity.jackknife("power")
+    power = connectivity.jackknife("power", leave_out="observation")
     assert power.transformation == "log"
     assert np.all(power.confidence_interval[0] > 0)
 
@@ -5236,7 +5238,7 @@ def test_connectivity_jackknife_auto_uses_log_power_and_rejects_complex_result()
         power.standard_error[0] / power.estimate[0], expected_relative_error, rtol=1e-8
     )
     with pytest.raises(TypeError, match="real-valued measure"):
-        connectivity.jackknife("coherency")
+        connectivity.jackknife("coherency", leave_out="observation")
 
 
 # Measures whose result is fixed by the normalization rather than the data from

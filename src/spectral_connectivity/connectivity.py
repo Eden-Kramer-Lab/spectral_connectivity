@@ -807,10 +807,11 @@ def _user_warnings_ignored(messages: Sequence[str], ignore: bool) -> Iterator[No
     warning shown once under the "default" action can be shown again. Only
     NaN or Inf coefficients (``ignore``) take this path;
     finite input never touches the filters (nor do the jackknife replicates
-    of a bin with too few kept observations, whose single-observation
-    warnings it ignores, on any other input). Recording the warnings and
-    re-emitting the others would need ``catch_warnings`` as well, so it would
-    not be safer.
+    of a bin with too few kept observations, or the ``surrogate_test``
+    surrogates of a bin that keeps a single observation, whose
+    single-observation warnings it ignores, on any other input). Recording
+    the warnings and re-emitting the others would need ``catch_warnings`` as
+    well, so it would not be safer.
     """
     if not ignore:
         yield
@@ -3318,7 +3319,7 @@ class Connectivity:
             alternative_problem = self._leave_out_problem(alternative, band_statistic)
             if alternative.kind != "trial" and alternative_problem is None:
                 return msg + (
-                    f" Keep leave_out='observation' to leave out one "
+                    f" Pass leave_out='observation' to leave out one "
                     f"{'segment' if alternative.kind == 'segment' else 'trial-taper observation'} "
                     "at a time."
                 )
@@ -3475,23 +3476,23 @@ class Connectivity:
         self,
         method: str,
         *,
+        leave_out: Literal["observation", "trial"],
         confidence_level: float = 0.95,
         transformation: Literal[
             "auto", "identity", "log", "fisher", "fisher_squared", "circular"
         ] = "auto",
-        leave_out: Literal["observation", "trial"] = "observation",
         frequency_bands: Mapping[str, tuple[float, float]] | None = None,
         frequency_reduction: Literal["mean", "integral"] = "mean",
         keep_replicates: bool = False,
         interval_center: Literal["estimate", "bias_corrected"] = "estimate",
         **method_kwargs: Any,
     ) -> JackknifeResult:
-        """Estimate uncertainty by leaving out one observation or one trial.
+        """Estimate uncertainty by leaving out one trial or one observation.
 
         The configured expectation must average trials, tapers, or their
-        combination. By default each averaged observation is left out in turn,
-        or each whole trial with ``leave_out="trial"``. The method is
-        recomputed for every leave-one-out sample, so it supports nonlinear
+        combination. ``leave_out`` says what is left out in turn: each whole
+        trial, or each averaged observation (a taper of a trial). The method
+        is recomputed for every leave-one-out sample, so it supports nonlinear
         measures without an analytic variance formula (at a computational cost
         proportional to the number of samples left out).
 
@@ -3503,9 +3504,31 @@ class Connectivity:
             tuple-valued measures are not supported. The deprecated
             ``"coherence_magnitude"`` is accepted with a ``DeprecationWarning``
             through 3.x.
+        leave_out : {"observation", "trial"}
+            What one leave-one-out replicate omits; there is no default. Pass
+            ``"trial"`` for recordings of several trials: it omits one whole
+            trial, all of its tapers together, so the interval includes how
+            much the measure varies from trial to trial. Pass
+            ``"observation"`` for a single trial: it omits one averaged
+            observation (one taper of one trial for ``"trials_tapers"``). With
+            several trials that differ (in coupling strength, state, or noise
+            level) its interval is too narrow, because it treats the tapers of
+            one trial as independent draws from one shared spectrum.
+
+            ``"trial"`` needs an expectation that averages trials
+            (``"trials_tapers"``, or ``"trials"``, for which the two settings
+            are the same) and at least 3 trials; the interval has
+            ``n_trials - 1`` degrees of freedom, so it is wider when trials
+            are alike and few (see Notes). It assumes the trials are
+            independent, but not the tapers within one, so it is allowed when
+            ``observations_are_independent`` is ``False``.
+
+            A statistic over several frequencies (``frequency_bands``, or one
+            computed from ``JackknifeResult.replicates``) should not leave out
+            tapers; see Notes.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
-            is Student t with ``n_observations - 1`` degrees of freedom.
+            is Student t with ``n_replicates - 1`` degrees of freedom.
         transformation : {"auto", "identity", "log", "fisher",
                           "fisher_squared", "circular"}
             Scale on which the interval is formed. ``"auto"`` resolves to:
@@ -3526,31 +3549,6 @@ class Connectivity:
             ``coherence_phase`` in any case). Pass it for a phase-valued
             measure of your own subclass: its band mean is otherwise
             arithmetic.
-        leave_out : {"observation", "trial"}, default="observation"
-            What one leave-one-out replicate omits. ``"observation"`` omits
-            one averaged observation (a trial-taper eigencoefficient for
-            ``trials_tapers``). ``"trial"`` omits one whole trial (the
-            coefficients' trial axis), all of its tapers together, so the
-            interval has ``n_trials - 1`` degrees of freedom and reflects how
-            much the measure varies from trial to trial.
-
-            Prefer ``"trial"`` for recordings of several trials unless they
-            are known to be alike: when trials differ (in coupling strength,
-            state, or noise level), leaving out one taper at a time treats the
-            tapers of one trial as independent draws from one shared spectrum
-            and gives too narrow an interval. Its cost is a wider interval
-            when trials are alike and few (see Notes). Keep ``"observation"``
-            for a single trial.
-
-            ``"trial"`` needs an expectation that averages trials
-            (``"trials_tapers"``, or ``"trials"``, for which the two settings
-            are the same) and at least 3 trials. It assumes the trials are
-            independent, but not the tapers within one, so it is allowed when
-            ``observations_are_independent`` is ``False``.
-
-            A statistic over several frequencies (``frequency_bands``, or one
-            computed from ``JackknifeResult.replicates``) should not leave out
-            tapers; see Notes.
         frequency_bands : mapping of str to (float, float), optional
             Band names and their ``(low, high)`` bounds in the units of
             :attr:`frequencies`, both endpoints included, as in
@@ -3574,7 +3572,7 @@ class Connectivity:
             :func:`~spectral_connectivity.frequency_band_reduce`: the mean
             of the measure over the bins in the band (circular for
             ``coherence_phase``), or for ``power`` only, its integral over the
-            band (band power). Ignored without ``frequency_bands``. The
+            band (band power). ``"integral"`` needs ``frequency_bands``. The
             integral folds the cell of the Nyquist bin, which only an even
             FFT length has. One-sided coefficients passed directly
             (``is_one_sided=True``) do not record their FFT length, so a band
@@ -3644,6 +3642,9 @@ class Connectivity:
             ``"trial"``, or is ``"trial"`` with an expectation that does not
             average trials or with fewer than 3 trials.
 
+            ``frequency_reduction`` other than ``"mean"`` or ``"integral"``,
+            and ``"integral"`` without ``frequency_bands``, are refused.
+
             With ``frequency_bands``, before any measure is computed: for a
             band request :func:`~spectral_connectivity.frequency_band_reduce`
             refuses, ``"integral"`` with ``one_sided=False``, a measure
@@ -3661,7 +3662,7 @@ class Connectivity:
         observation the bin does not have removes nothing there, so that
         replicate does not count in it, and the degrees of freedom are its
         count of kept observations less one (:attr:`n_valid_observations`;
-        ``JackknifeResult.n_observations`` is then one count per bin). With
+        ``JackknifeResult.n_replicates`` is then one count per bin). With
         ``leave_out="trial"`` the units are trials, a trial counting in a bin
         if any of its tapers is kept there. A bin keeping fewer than 3 is NaN,
         with a warning; one keeping none is NaN without one.
@@ -3828,6 +3829,18 @@ class Connectivity:
         if transformation != "auto":
             _validate_jackknife_transformation(transformation)
         _validate_interval_center(interval_center)
+        # That module imports this one, so its helper is imported here.
+        from spectral_connectivity._frequency_bands import _validate_frequency_reduction
+
+        _validate_frequency_reduction(frequency_reduction)
+        if frequency_reduction == "integral" and frequency_bands is None:
+            msg = (
+                "frequency_reduction='integral' integrates power over frequency "
+                "bands, but frequency_bands is None. Pass "
+                "frequency_bands={name: (low, high)}, or omit frequency_reduction "
+                "for an interval at each frequency."
+            )
+            raise ValueError(msg)
         keep_replicates = _validated_flag("keep_replicates", keep_replicates)
         if leave_out not in ("observation", "trial"):
             msg = f"leave_out must be 'observation' or 'trial'; got {leave_out!r}."
@@ -3838,7 +3851,7 @@ class Connectivity:
                 "expectation_type='tapers' does not average trials (each trial is "
                 "its own output). Build the Connectivity with "
                 "expectation_type='trials_tapers' to average trials and leave one "
-                "out, or keep leave_out='observation' to leave out one taper."
+                "out, or pass leave_out='observation' to leave out one taper."
             )
             raise ValueError(msg)
         method, measure = self._resampled_measure(method, "jackknife")
@@ -4238,7 +4251,9 @@ class Connectivity:
             ``half_bandwidth`` of 0 Hz and Nyquist (for ``"phase_rotation"``)
             and the frequencies whose coefficients are real (for
             ``"conjugation"``: :attr:`real_valued_frequencies`, and 0 Hz and
-            Nyquist of a real signal) are not tested: their p-values are NaN, and
+            Nyquist of a real signal), and the bins where ``observation_weights``
+            leave fewer than 2 units (for ``"phase_rotation"`` and
+            ``"conjugation"``; see Notes) are not tested: their p-values are NaN, and
             they are in no family's maximum. For directed measures
             ``[..., i, j]`` is ``i -> j``.
 
@@ -4251,7 +4266,8 @@ class Connectivity:
             randomizes (trials for ``"trial_shuffle"``, units otherwise) or
             there are fewer than 2 of them (one trial and no averaged
             non-overlapping time windows, for ``"phase_rotation"`` and
-            ``"conjugation"``); if
+            ``"conjugation"``), or ``observation_weights`` leave fewer than 2
+            units in every bin; if
             ``"trial_shuffle"`` meets observation weights that differ between
             trials; if ``"phase_rotation"`` meets one-sided coefficients, or a
             measure that does not return one value per frequency, or a
@@ -4268,9 +4284,11 @@ class Connectivity:
         -----
         UserWarning
             If the data allow fewer distinct surrogates than ``n_surrogates``
-            (the p-values stay valid but coarse), or if surrogates return NaN
-            at tested elements (each counts as at least the estimate and sets
-            its family's maximum to infinity).
+            (the p-values stay valid but coarse; for ``"conjugation"``, in the
+            tested bin with fewest units), if ``observation_weights`` leave
+            some bins a single unit (they are not tested), or if surrogates
+            return NaN at tested elements (each counts as at least the
+            estimate and sets its family's maximum to infinity).
 
         Notes
         -----
@@ -4315,7 +4333,12 @@ class Connectivity:
         longer than the signals' memory: a narrow spectral peak has a long one
         (see Measured sizes). The axes the expectation keeps (each time window
         by default) share the draws, so the surrogates keep the dependence
-        between them that the family maximum depends on.
+        between them that the family maximum depends on. Units are counted in
+        each bin: a trial whose window ``observation_weights`` drop (as
+        ``Multitaper(artifact_samples=...)`` does) is not a unit of that
+        window. A bin left a single unit is not tested, and a bin left few
+        has few distinct conjugations, which can let it dominate the family
+        maximum; ``fwer_axis`` can then make each time window its own family.
 
         **Shared stimulus-locked responses.** ``"trial_shuffle"`` keeps each
         signal's response in every surrogate, so a response common to the
@@ -4571,10 +4594,20 @@ class Connectivity:
                 kind, method, estimate, rotation_half_bandwidth, method_kwargs
             )
         )
+        tested, units = self._mask_single_unit_bins(
+            kind, method, unit_axes, estimate, tested, method_kwargs
+        )
+        if kind == "conjugation":
+            self._warn_few_distinct_conjugations(units[tested], n_surrogates)
         tally = _SurrogateTally(
             _surrogate_statistic(estimate, alternative), tested, family_axes, n_surrogates
         )
         rng = _generator(random_state)
+        # The surrogates keep the weights, so where a bin keeps a single
+        # observation they repeat the warning the estimate already gave.
+        single_observation_bins = (
+            self._observation_weights is not None and self._fewest_valid_observations() == 1
+        )
         # The estimate carried the migration notices; the surrogates do not.
         token = _emit_migration_notices.set(False)
         try:
@@ -4583,7 +4616,10 @@ class Connectivity:
                     self._surrogate_coefficients(kind, unit_axes, rng),
                     self._observation_weights,
                 )
-                values = getattr(surrogate_connectivity, method)(**method_kwargs)
+                with _user_warnings_ignored(
+                    _SINGLE_KEPT_OBSERVATION_WARNINGS, single_observation_bins
+                ):
+                    values = getattr(surrogate_connectivity, method)(**method_kwargs)
                 tally.add(
                     _surrogate_statistic(
                         _real_array_result(values, method, "surrogate_test"), alternative
@@ -4742,22 +4778,47 @@ class Connectivity:
         n_units = int(np.prod([shape[axis] for axis in unit_axes]))
         if n_units < 2:
             raise ValueError(self._single_unit_message(kind, n_units))
-        if kind == "conjugation" and n_units - 1 < math.log2(n_surrogates):
-            # Flipping every unit conjugates the whole spectrum, which leaves
-            # the measures symmetric under conjugation unchanged.
-            n_distinct = 2 ** (n_units - 1)
-            warnings.warn(
-                f"surrogate_test(kind='conjugation'): only {n_units} independent "
-                f"units (trials and averaged non-overlapping time windows), so "
-                f"conjugation can make "
-                f"only 2**{n_units - 1} = {n_distinct} distinct surrogates (fewer "
-                f"than n_surrogates={n_surrogates}): p-values cannot go below about "
-                f"1/{n_distinct}. They remain valid. Use more trials, or average "
-                "more time windows, for a finer test.",
-                UserWarning,
-                stacklevel=stacklevel_outside_package(),
-            )
         return unit_axes
+
+    @staticmethod
+    def _warn_few_distinct_conjugations(
+        tested_units: NDArray[np.intp], n_surrogates: int
+    ) -> None:
+        """Warn if the tested bin with fewest units allows fewer distinct
+        conjugations than ``n_surrogates``.
+
+        ``tested_units`` holds the unit count of each tested element. Where
+        ``observation_weights`` leave some bins fewer units than others, the
+        warning says that those bins can dominate the family maximum.
+        """
+        if tested_units.size == 0:
+            return
+        n_units = int(tested_units.min())
+        if n_units - 1 >= math.log2(n_surrogates):
+            return
+        # Flipping every unit conjugates the whole spectrum, which leaves
+        # the measures symmetric under conjugation unchanged.
+        n_distinct = 2 ** (n_units - 1)
+        uneven = int(tested_units.max()) > n_units
+        where = " with nonzero observation_weights in some tested bins" if uneven else ""
+        family = (
+            " Such bins can dominate the family maximum and raise fwer_p_value "
+            "in the bins with more units; for a pairwise measure, "
+            "fwer_axis=(1, 2, 3) makes each time window its own family."
+            if uneven
+            else ""
+        )
+        warnings.warn(
+            f"surrogate_test(kind='conjugation'): only {n_units} independent "
+            f"units (trials and averaged non-overlapping time windows){where}, so "
+            f"conjugation can make only 2**{n_units - 1} = {n_distinct} distinct "
+            f"surrogates{' there' if uneven else ''} (fewer than "
+            f"n_surrogates={n_surrogates}): p-values cannot go below about "
+            f"1/{n_distinct}. They remain valid.{family} Use more trials, or "
+            "average more time windows, for a finer test.",
+            UserWarning,
+            stacklevel=stacklevel_outside_package(),
+        )
 
     def _single_unit_message(self, kind: str, n_units: int) -> str:
         """Why ``kind`` cannot randomize these coefficients, and what would let it.
@@ -4796,31 +4857,144 @@ class Connectivity:
                 "narrow spectral peak, and 19% and 10% just past the half "
                 "bandwidth of a steep 1/f**2 spectrum."
             )
-        if windows_overlap:
-            windows_remedy = (
-                "use non-overlapping windows (a Multitaper or "
-                "ShortTimeFourierTransform with time_window_step >= "
-                "time_window_duration; for coefficients passed directly, "
-                "time_bins_are_disjoint=True says their windows do not overlap)"
-            )
-        elif 0 in averaged:
-            windows_remedy = (
-                "split the recording into more non-overlapping time windows, "
-                "each longer than the signals' memory"
-            )
-        else:
-            windows_remedy = (
-                "average non-overlapping time windows (an expectation_type that "
-                "includes 'time', e.g. 'time_tapers' for one recording, with "
-                "windows longer than the signals' memory, which a narrow spectral "
-                "peak makes long)"
-            )
         trials_remedy = (
             "use an expectation that averages the trials (kind='trial_shuffle' then works too)"
             if n_trials > 1
             else "record more trials (kind='trial_shuffle' then works too)"
         )
-        return f"{msg} To get 2 or more units, {windows_remedy}, or {trials_remedy}."
+        return f"{msg} To get 2 or more units, {self._windows_remedy()}, or {trials_remedy}."
+
+    def _windows_remedy(self) -> str:
+        """How the time windows could give more units, following what the
+        expectation already averages: windows averaged but not units are told
+        to stop overlapping, not to be averaged."""
+        averaged = self._expectation_axes
+        windows_are_units = self._time_bins_are_disjoint and self._time_bins_are_independent
+        if 0 in averaged and self._fourier_coefficients.shape[0] > 1 and not windows_are_units:
+            return (
+                "use non-overlapping windows (a Multitaper or "
+                "ShortTimeFourierTransform with time_window_step >= "
+                "time_window_duration; for coefficients passed directly, "
+                "time_bins_are_disjoint=True says their windows do not overlap)"
+            )
+        if 0 in averaged:
+            return (
+                "split the recording into more non-overlapping time windows, "
+                "each longer than the signals' memory"
+            )
+        return (
+            "average non-overlapping time windows (an expectation_type that "
+            "includes 'time', e.g. 'time_tapers' for one recording, with "
+            "windows longer than the signals' memory, which a narrow spectral "
+            "peak makes long)"
+        )
+
+    def _surrogate_unit_counts(self, unit_axes: tuple[int, ...]) -> NDArray[np.intp]:
+        """Count independent units with positive ``observation_weights`` per output bin.
+
+        Returns a host integer array of shape ``(*kept_obs_shape, n_nonnegative)``.
+        A unit along ``unit_axes`` counts in a bin if any of the other averaged axes
+        (such as tapers or overlapping time windows) has positive weight there.
+        """
+        assert self._observation_weights is not None
+        n_nonnegative = self._nonnegative_frequency_count(self._fourier_coefficients.shape[-2])
+        positive = self._observation_weights[..., :n_nonnegative, 0] > 0
+        collapsed = tuple(axis for axis in self._expectation_axes if axis not in unit_axes)
+        unit_present = (
+            xp.any(positive, axis=collapsed, keepdims=True) if collapsed else positive
+        )
+        counts = xp.squeeze(
+            xp.sum(unit_present, axis=unit_axes, keepdims=True),
+            axis=self._expectation_axes,
+        )
+        valid_counts: NDArray[np.intp] = to_numpy(counts)
+        return valid_counts
+
+    def _mask_single_unit_bins(
+        self,
+        kind: str,
+        method: str,
+        unit_axes: tuple[int, ...],
+        estimate: NDArray[np.floating],
+        tested: NDArray[np.bool_],
+        method_kwargs: dict[str, Any],
+    ) -> tuple[NDArray[np.bool_], NDArray[np.intp]]:
+        """Leave bins with fewer than 2 weighted units untested, warning when any are dropped.
+
+        Returns the elements still tested and the number of units of each
+        element (broadcast to the estimate's shape). Where
+        ``observation_weights`` leave a single unit along ``unit_axes``,
+        whole-unit phase rotation leaves the magnitude of each cross-spectrum
+        unchanged and conjugation does no more than conjugate the whole
+        spectrum: testing those bins would yield p-values of 1 and let their
+        unchanged estimates dominate the family maxima. Raises if no bin keeps
+        2 units.
+        """
+        shape = self._fourier_coefficients.shape
+        n_units = int(np.prod([shape[axis] for axis in unit_axes]))
+        if self._observation_weights is None or kind == "trial_shuffle":
+            return tested, np.broadcast_to(np.intp(n_units), estimate.shape)
+        valid_units_per_freq = self._surrogate_unit_counts(unit_axes)
+        n_nonnegative = valid_units_per_freq.shape[-1]
+        dims = self._result_dims(method, estimate.ndim)
+        band_summed = dims is not None and "frequency" not in dims
+        frequency_axis = (
+            dims.index("frequency")
+            if dims is not None and not band_summed
+            else len(self._kept_observation_axes)
+        )
+        per_frequency = (
+            not band_summed
+            and estimate.ndim >= frequency_axis + 3
+            and estimate.shape[frequency_axis] == n_nonnegative
+        )
+        if per_frequency:
+            valid_units = valid_units_per_freq
+        elif band_summed:
+            band = _select_measure_frequencies(
+                self.frequencies,
+                method_kwargs.get("frequency_range"),
+                method_kwargs.get("frequencies_of_interest"),
+            ).mask
+            valid_units = valid_units_per_freq[..., band].min(axis=-1)
+        else:
+            valid_units = valid_units_per_freq.min(axis=-1)
+
+        units = "independent units (trials and averaged non-overlapping time windows)"
+        max_valid = int(valid_units.max(initial=0))
+        if max_valid < 2:
+            unchanged = (
+                "phase rotation leaves the magnitude of each cross-spectrum unchanged"
+                if kind == "phase_rotation"
+                else "conjugation does no more than conjugate the whole spectrum"
+            )
+            msg = (
+                f"surrogate_test(kind={kind!r}) requires at least 2 {units} with "
+                f"nonzero observation_weights in some bin, got at most {max_valid}. "
+                f"With a single unit, {unchanged}. To keep 2 or more units in a "
+                "bin, use a shorter time_window_duration (more trial windows then "
+                "avoid the artifacts), set artifact_handling='missing_data_tapers' "
+                "(Multitaper only) to estimate a window with artifacts from its "
+                f"valid samples instead of dropping it, or {self._windows_remedy()}."
+            )
+            raise ValueError(msg)
+
+        trailing = (1,) * (estimate.ndim - valid_units.ndim)
+        units_per_element = np.broadcast_to(
+            valid_units.reshape(*valid_units.shape, *trailing), estimate.shape
+        )
+        enough = units_per_element >= 2
+        if (tested & ~enough).any():
+            too_few = (valid_units > 0) & (valid_units < 2)
+            warnings.warn(
+                f"surrogate_test(kind={kind!r}): observation_weights leave fewer than "
+                f"2 {units} in {int(too_few.sum())} of {too_few.size} bins, too few "
+                "to randomize, so p_value and fwer_p_value are NaN there and those "
+                "bins are excluded from the family maxima.",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
+        return tested & enough, units_per_element
 
     def _surrogate_coefficients(
         self,

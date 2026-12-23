@@ -70,7 +70,7 @@ def test_jackknife_equals_that_of_the_kept_trial_windows(recording, leave_out):
         masked = quietly(connectivity.jackknife, method, leave_out=leave_out)
         if leave_out == "trial":
             # One count per window: the trials it keeps.
-            np.testing.assert_array_equal(np.ravel(masked.n_observations), [3, 4, 5, 4])
+            np.testing.assert_array_equal(np.ravel(masked.n_replicates), [3, 4, 5, 4])
         for window in range(4):
             kept = quietly(
                 _kept_window(

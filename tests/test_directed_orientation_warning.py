@@ -106,7 +106,7 @@ _SESSION_SCRIPT = """
 granger = "pairwise_spectral_granger_prediction"
 connectivity.directed_transfer_function()
 connectivity.directed_transfer_function()  # another line
-connectivity.jackknife("directed_transfer_function")
+connectivity.jackknife("directed_transfer_function", leave_out="observation")
 connectivity.partial_directed_coherence()
 multitaper_connectivity(time_series, sampling_frequency=100, method=granger)
 multitaper_connectivity(time_series, sampling_frequency=100, method=granger)
@@ -180,7 +180,7 @@ def test_filtering_the_category_silences_it(connectivity):
 def test_jackknife_warns_once_for_its_full_estimate(connectivity):
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
-        connectivity.jackknife("directed_transfer_function")
+        connectivity.jackknife("directed_transfer_function", leave_out="observation")
     (warning,) = _orientation_warnings(record)
     assert warning.filename == __file__
 
