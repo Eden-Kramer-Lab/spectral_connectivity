@@ -1062,6 +1062,11 @@ def _require_fft_order(frequencies: Any) -> None:
 _CONJUGATE_ASYMMETRY_LIMIT = 1e-3
 
 
+_UNDECLARED_ONE_SIDED_WARNING = (
+    "fourier_coefficients were given without frequencies or is_one_sided"
+)
+
+
 def _conjugate_asymmetry(coefficients: BackendArray) -> float:
     """How far coefficients in FFT order are from the FFT of real signals.
 
@@ -1084,16 +1089,23 @@ def _warn_if_undeclared_one_sided(coefficients: BackendArray) -> None:
     Asymmetry alone is no sign of it: the coefficients of complex signals, and
     simulated complex ones, are asymmetric too, but their 0 Hz bin is complex.
     One-sided coefficients that do not start at 0 Hz (wavelets) look like
-    those, so they are not reported. The first trial decides, since an rfft is
-    asymmetric in each: checking every one would cost as much as a coherence.
+    those, so they are not reported. One signal of one trial decides, since an
+    rfft is asymmetric in each: checking every one would cost as much as a
+    coherence. It is the first with a finite, nonzero coefficient, which a
+    rejected trial, a padded window, or a dead channel does not have.
     """
-    if bool(xp.any(coefficients[..., 0, :].imag)):
+    if coefficients.shape[-2] < 2 or bool(xp.any(abs(coefficients[..., 0, :].imag) > 0)):
         return
-    asymmetry = _conjugate_asymmetry(coefficients[:1, :1])
+    first_bin = to_numpy(coefficients[:, :, 0, 1, :])
+    usable = np.argwhere(np.isfinite(first_bin) & (first_bin != 0))
+    if usable.size == 0:
+        return
+    window, trial, signal = usable[0]
+    asymmetry = _conjugate_asymmetry(coefficients[window, trial, :, :, signal, np.newaxis])
     if asymmetry > _CONJUGATE_ASYMMETRY_LIMIT:
         n_bins = coefficients.shape[-2]
         warnings.warn(
-            "fourier_coefficients were given without frequencies or is_one_sided, "
+            f"{_UNDECLARED_ONE_SIDED_WARNING}, "
             f"so they are read as a full two-sided FFT and only the first "
             f"{n_bins // 2 + 1} of their {n_bins} bins are returned, as the "
             "non-negative frequencies. But they look one-sided: their first bin "
@@ -1103,7 +1115,8 @@ def _warn_if_undeclared_one_sided(coefficients: BackendArray) -> None:
             "results are wrong: pass is_one_sided=True and "
             "frequencies=np.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency). "
             "If they are the full FFT of complex-valued signals, pass "
-            "is_one_sided=False to silence this warning.",
+            "is_one_sided=False to silence this warning. For a transform given "
+            "to Connectivity.from_transform, define these as its attributes.",
             UserWarning,
             stacklevel=stacklevel_outside_package(),
         )
@@ -1189,7 +1202,9 @@ class Connectivity:
         warning if ``frequencies`` is omitted too and they look like the
         ``numpy.fft.rfft`` of real signals, half of whose bins would be
         dropped: a real 0 Hz bin without conjugate symmetry. Wavelet
-        coefficients, which have no 0 Hz bin, are not recognized. One-sided
+        coefficients, which have no 0 Hz bin, are not recognized, and the FFT
+        of complex signals whose 0 Hz bin is real (set to zero, say) is
+        reported although it is two-sided; ``False`` declares it. One-sided
         transforms are returned without FFT half-spectrum slicing or power
         doubling and cannot be used by Wilson-factorized directed measures.
     observation_weights : ndarray, optional
@@ -1444,6 +1459,7 @@ class Connectivity:
         # (the non-convergence warning advises increasing max_iterations).
         self._minimum_phase_tolerance = minimum_phase_tolerance
         self._minimum_phase_max_iterations = minimum_phase_max_iterations
+        self._sidedness_is_declared = is_one_sided is not None
         self._is_one_sided = is_one_sided is not None and _validated_flag(
             "is_one_sided", is_one_sided
         )
@@ -1499,9 +1515,12 @@ class Connectivity:
         if frequencies is None:
             if self._is_one_sided:
                 raise _one_sided_without_frequencies()
-            if is_one_sided is None:
+            if not self._sidedness_is_declared:
                 _warn_if_undeclared_one_sided(self._fourier_coefficients)
             frequencies = xp.fft.fftfreq(n_fft_samples)
+            self._frequencies_are_default = True
+        else:
+            self._frequencies_are_default = False
         time_values = xp.arange(n_time_windows) if time is None else time
         # Frequencies live on the backend (``frequencies`` indexes them with a
         # device index array); time is a host coordinate (see ``time`` users).
@@ -1741,12 +1760,19 @@ class Connectivity:
                 # A half bandwidth is in the units of the discarded coordinate.
                 self._half_bandwidth = None
                 self._frequencies = xp.fft.fftfreq(n_fft_samples)
+                self._frequencies_are_default = True
             if time_stale:
                 self.time = np.arange(n_time_windows)  # host coordinate, as in __init__
                 # Nothing says the new windows are disjoint; assume they may overlap.
                 self._time_bins_are_disjoint = False
             if weights_stale:
                 self._observation_weights = None
+        # As at construction, which sets these attributes after this setter.
+        if (
+            getattr(self, "_frequencies_are_default", False)
+            and not self._sidedness_is_declared
+        ):
+            _warn_if_undeclared_one_sided(value)
 
     @property
     def expectation_type(self) -> str:
@@ -2048,11 +2074,23 @@ class Connectivity:
         # series records it, and the coefficients' warning would repeat it in
         # other words. Coefficients from any other transform, or that are not
         # finite although the time series was, still warn.
-        with _user_warnings_ignored(
-            [re.escape(_NONFINITE_COEFFICIENTS_WARNING)],
-            not _optional_transform_attribute(transform, "_time_series_is_finite", True),
+        # A transform that defines is_one_sided has declared it, although only
+        # True is passed on.
+        is_declared = (
+            _optional_transform_attribute(transform, "is_one_sided", None) is not None
+        )
+        with (
+            _user_warnings_ignored(
+                [re.escape(_NONFINITE_COEFFICIENTS_WARNING)],
+                not _optional_transform_attribute(transform, "_time_series_is_finite", True),
+            ),
+            _user_warnings_ignored(
+                [re.escape(_UNDECLARED_ONE_SIDED_WARNING)],
+                is_declared and init_kwargs["frequencies"] is None,
+            ),
         ):
             connectivity = cls(**init_kwargs)
+        connectivity._sidedness_is_declared |= is_declared
         connectivity._half_bandwidth = half_bandwidth
         connectivity._time_bins_are_disjoint = time_bins_are_disjoint
         return connectivity

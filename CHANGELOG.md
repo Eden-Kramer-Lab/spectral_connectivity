@@ -1800,7 +1800,7 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   each likely order: `time_series.T`, which the warning suggested, turns MNE's
   `(epochs, channels, times)` into `(times, channels, epochs)`, which has
   trials and signals swapped and no longer warns. `multitaper_connectivity`
-  gives neither warning for a DataArray, whose axes it orders by name. The
+  gives neither for a DataArray, whose axes it orders by name. The
   `prepare_time_series` example no longer says that MNE epochs are already in
   this package's order.
 - *Unreleased:* One-sided coefficients given without their frequencies raise a
@@ -1819,8 +1819,10 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   as 2.0.1 did, and labels them at about twice their frequency. The sign is a real first bin
   (0 Hz of real signals) without the conjugate symmetry of a full FFT of real
   signals. The FFT of complex-valued signals and simulated complex
-  coefficients have a complex first bin and do not warn; neither do wavelet
-  coefficients, which nothing tells from those. Pass `is_one_sided=True` with
+  coefficients do not warn unless that bin is real too (set to zero, say);
+  neither do wavelet coefficients, which nothing tells from those. Assigning
+  such coefficients to an instance without declared frequencies or sidedness
+  warns as well. Pass `is_one_sided=True` with
   `frequencies`, or `is_one_sided=False` to silence the warning.
 - *Unreleased:* `power` and `cross_spectral_density` of one-sided coefficients
   given to `fourier_connectivity` no longer claim to be a one-sided power
@@ -1830,7 +1832,8 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   and Nyquist (an integral of 0.50 against 0.99 for unit-variance noise); the
   values are unchanged, and the docstring and the cookbook give the scaling a
   density needs (`sqrt(2)` at those bins). The labels of `MorletWavelet` and
-  the other transforms, whose coefficients are scaled, are unchanged.
+  the other transforms, whose coefficients are scaled, are unchanged, and a
+  custom one-sided transform is still taken to scale its own.
 - *Unreleased:* `Welch` given a segment longer than the time series raises a
   `ValueError` naming `segment_duration` and `n_time_samples_per_segment`,
   where it named `n_time_samples_per_window` and `time_window_duration`,

@@ -440,6 +440,69 @@ def test_undeclared_rfft_output_is_reported(n_fft, dtype):
         Connectivity(coefficients, is_one_sided=True, frequencies=np.fft.rfftfreq(n_fft))
 
 
+@pytest.mark.parametrize("unusable", [0, np.nan], ids=["zero", "nan"])
+@pytest.mark.parametrize("where", [(0, 0), (0, slice(None)), (..., 0)])
+def test_undeclared_rfft_is_reported_past_unusable_coefficients(unusable, where):
+    """A rejected first trial, a padded first window or a dead first signal
+    does not hide the asymmetry of the rest."""
+    coefficients = np.concatenate([_tapered_fft(np.fft.rfft, 100)] * 2)
+    coefficients[where] = unusable
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        Connectivity(coefficients)
+    assert sum("look one-sided" in str(w.message) for w in record) == 1
+
+
+@pytest.mark.parametrize("n_fft", [1998, 1000], ids=["same_bins", "other_bins"])
+def test_undeclared_rfft_is_reported_on_reassignment(n_fft):
+    """Also when the number of bins, 1000, does not change; not once the
+    coefficients were declared two-sided."""
+    connectivity = Connectivity(_tapered_fft(np.fft.fft, 1000))
+    declared = Connectivity(_tapered_fft(np.fft.fft, 1000), is_one_sided=False)
+    replacement = _tapered_fft(np.fft.rfft, n_fft)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        connectivity.fourier_coefficients = replacement
+    (warning,) = [w for w in record if "look one-sided" in str(w.message)]
+    assert warning.filename == __file__
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        declared.fourier_coefficients = replacement
+    assert not any("look one-sided" in str(w.message) for w in record)
+
+
+def test_reassigning_with_supplied_frequencies_of_the_same_bins_is_silent():
+    frequencies = np.fft.fftfreq(1000, 1 / 100)
+    connectivity = Connectivity(_tapered_fft(np.fft.fft, 1000), frequencies=frequencies)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        connectivity.fourier_coefficients = _tapered_fft(np.fft.rfft, 1998)
+
+
+@pytest.mark.parametrize("declares", [True, False])
+def test_a_transform_that_defines_is_one_sided_has_declared_it(declares):
+    """from_transform passes on only True, but False was said too; without the
+    attribute the message says to define it there."""
+
+    class Transform:
+        time = np.arange(1)
+        frequencies = None
+
+        def fft(self):
+            return _tapered_fft(np.fft.rfft, 100)
+
+    transform = Transform()
+    if declares:
+        transform.is_one_sided = False
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        connectivity = Connectivity.from_transform(transform)
+        connectivity.fourier_coefficients = transform.fft()
+    messages = [str(w.message) for w in record]
+    assert len(messages) == (0 if declares else 2)
+    assert all("define these as its attributes" in message for message in messages)
+
+
 @pytest.mark.parametrize(
     "coefficients",
     [
