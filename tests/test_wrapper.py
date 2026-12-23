@@ -3705,9 +3705,10 @@ def test_fourier_connectivity_rejects_undeclared_unlabeled_directed_measure():
         pytest.raises(ValueError, match="cannot be verified"),
     ):
         fourier_connectivity(coefficients, method="pairwise_spectral_granger_prediction")
-    with pytest.raises(ValueError, match="is_one_sided=True"):
+    with pytest.raises(ValueError, match="requires a full two-sided spectrum"):
         fourier_connectivity(
             coefficients,
+            frequencies=np.arange(8.0),
             method="pairwise_spectral_granger_prediction",
             is_one_sided=True,
         )
@@ -3956,7 +3957,10 @@ def test_fourier_connectivity_warns_when_sidedness_is_assumed():
             coefficients, method="magnitude_squared_coherence", is_one_sided=False
         )
         fourier_connectivity(
-            coefficients, method="magnitude_squared_coherence", is_one_sided=True
+            coefficients,
+            method="magnitude_squared_coherence",
+            frequencies=np.arange(16.0),
+            is_one_sided=True,
         )
 
 
@@ -4002,21 +4006,23 @@ def test_fourier_connectivity_rejects_directed_one_sided_input():
         )
 
 
-def test_fourier_connectivity_explicit_one_sided_without_frequencies():
-    rng = np.random.default_rng(317)
-    coefficients = rng.standard_normal((4, 9, 2)) + 1j * rng.standard_normal((4, 9, 2))
-    result = fourier_connectivity(
-        coefficients,
-        method="magnitude_squared_coherence",
-        is_one_sided=True,
-    )
+@pytest.mark.parametrize("labeled", [False, True])
+@pytest.mark.parametrize(
+    "method", ["magnitude_squared_coherence", "pairwise_spectral_granger_prediction"]
+)
+def test_fourier_connectivity_one_sided_input_needs_frequencies(monkeypatch, labeled, method):
+    """An array, and a DataArray without a frequency coordinate, is refused
+    before the coefficients are copied."""
+    coefficients = np.fft.rfft(np.random.default_rng(317).standard_normal((4, 15, 2)), axis=1)
+    if labeled:
+        coefficients = xr.DataArray(coefficients, dims=("trial", "frequency", "signal"))
 
-    # All 9 one-sided bins are kept (an rfft of 16 samples), labeled in
-    # normalized cycles per sample from 0 to Nyquist (0.5).
-    assert result.sizes["frequency"] == 9
-    np.testing.assert_allclose(result.frequency, np.arange(9) / 16)
-    assert result.attrs["frequency_coordinate"] == "normalized"
-    assert json.loads(result.attrs["transform_parameters_json"])["estimator"]["is_one_sided"]
+    def not_reached(self, *args, **kwargs):
+        pytest.fail("the coefficients were copied before the request was checked")
+
+    monkeypatch.setattr(Connectivity, "__init__", not_reached)
+    with pytest.raises(ValueError, match=r"need frequencies.*np\.fft\.rfftfreq"):
+        fourier_connectivity(coefficients, method=method, is_one_sided=True)
 
 
 def test_fourier_connectivity_rejects_fftshifted_coordinate():

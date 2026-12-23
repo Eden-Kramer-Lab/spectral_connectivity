@@ -144,6 +144,9 @@ python_functions = ["test_*"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "gpu: requires a working CUDA device and CuPy installation",
+    # pytest's own, but unknown to --strict-markers under -p no:warnings, with
+    # which CI tests the minimum dependencies.
+    "filterwarnings(warning): add a warning filter to the given test",
 ]
 
 [tool.coverage.run]

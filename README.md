@@ -109,6 +109,7 @@ from spectral_connectivity.simulate import simulate_shared_oscillation
 sampling_frequency = 500  # samples per second, in Hz
 
 # Your data goes in an array shaped (n_time_samples, n_trials, n_signals).
+# (MNE epochs: epochs.get_data().transpose(2, 0, 1).)
 # Here: 20 trials of 10 s (5000 samples) from 4 signals. Signals a, b, and c
 # share a 10 Hz oscillation; d is noise only.
 time_series = simulate_shared_oscillation(

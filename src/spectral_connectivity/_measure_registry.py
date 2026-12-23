@@ -974,10 +974,36 @@ def _validate_method_names(methods: Sequence[str]) -> None:
     raise ValueError(" ".join(parts))
 
 
-def _measure_attrs(method: str, signal_units: str | None) -> dict[str, str | float]:
+# What replaces the registry's description of a measure that carries the scale of
+# its coefficients, for one-sided coefficients whose scale only the caller knows.
+_GIVEN_SCALE_ATTRS = {
+    "power": {
+        "long_name": "Power",
+        "interpretation": "Mean squared magnitude of each signal's one-sided coefficients, "
+        "on the scale they were given: a one-sided power spectral density only if they "
+        "were scaled to one.",
+    },
+    "cross_spectral_density": {
+        "long_name": "Cross-spectrum",
+        "interpretation": "Complex, Hermitian cross-spectrum of the one-sided coefficients, "
+        "on the scale they were given: a one-sided cross-spectral density only if they were "
+        "scaled to one. Use coherency for a normalized version.",
+    },
+}
+
+
+def _measure_attrs(
+    method: str, signal_units: str | None, *, scale_as_given: bool = False
+) -> dict[str, str | float]:
     """The attrs of ``method``'s result variable (see :meth:`_MeasureSpec.result_attrs`);
-    an unregistered extension measure gets only its name as ``long_name``."""
+    an unregistered extension measure gets only its name as ``long_name``.
+
+    ``scale_as_given`` is for one-sided coefficients supplied by the caller,
+    whose power is a density only if they were scaled to one."""
     spec = _MEASURE_SPECS.get(method)
     if spec is None:
         return {"long_name": method}
-    return spec.result_attrs(signal_units)
+    attrs = spec.result_attrs(signal_units)
+    if scale_as_given:
+        attrs.update(_GIVEN_SCALE_ATTRS.get(method, {}))
+    return attrs

@@ -5,6 +5,7 @@ import functools
 import inspect
 import warnings
 from collections.abc import Callable, Hashable, Iterator, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from logging import getLogger
 from typing import (
@@ -687,8 +688,8 @@ class SpectralTransform(Protocol):
         transform lists them in standard FFT order (``numpy.fft.fftfreq``); a
         one-sided transform lists non-negative, strictly increasing values.
         ``None`` makes :class:`Connectivity` use normalized frequencies in cycles per
-        sample: ``numpy.fft.fftfreq(n_fft_samples)`` for a two-sided transform,
-        ``numpy.linspace(0, 0.5, n_fft_samples)`` for a one-sided one.
+        sample, ``numpy.fft.fftfreq(n_fft_samples)``; a one-sided transform
+        must give them, as its number of bins does not.
     time : ndarray, shape (n_time_windows,), or None
         Time of each time window, in seconds. ``None`` makes
         :class:`Connectivity` use the window indices.
@@ -1158,18 +1159,81 @@ def _is_recording_too_short(error: BaseException | None) -> bool:
     return getattr(error, "_recording_too_short", False)
 
 
-def _transposed_layout_error(n_time: int, n_signals: int, expected: str) -> ValueError:
-    """The error for a recording too short for its window when it has more
-    signals than time samples, so is most likely transposed.
+# True while multitaper_connectivity builds the transform of a DataArray, whose
+# axes it has put in order by their names: their lengths then say nothing about
+# the order.
+_axes_ordered_by_name: ContextVar[bool] = ContextVar("_axes_ordered_by_name", default=False)
+
+# The trials per time sample from which the two axes are taken to be swapped.
+# Real epochs stay below it (500 trials of 100 samples have 5), and trials-first
+# input is above it once a trial has 10 times more samples than there are trials.
+_SWAPPED_TRIALS_PER_TIME_SAMPLE = 10
+
+
+def _is_unusual_layout(shape: Sequence[int]) -> bool:
+    """Whether a ``(n_time_samples, n_trials, n_signals)`` shape has so few time
+    samples that another axis is probably the time axis.
+
+    That is fewer time samples than signals, or at least
+    ``_SWAPPED_TRIALS_PER_TIME_SAMPLE`` trials per time sample. Never for axes
+    put in order by their names.
+    """
+    n_time, n_trials, n_signals = shape
+    return not _axes_ordered_by_name.get() and (
+        n_time < n_signals or n_trials >= _SWAPPED_TRIALS_PER_TIME_SAMPLE * n_time
+    )
+
+
+def _transposes_putting_time_first(shape: Sequence[int]) -> list[tuple[str, str]]:
+    """The order each longer axis than the first would have if it were time,
+    with the method call that puts it first: ``[(order, call), ...]``.
+
+    Which axis is time cannot be told from the lengths alone: 50 epochs of 306
+    channels and 201 samples have more channels than samples.
+    """
+    n_time, n_trials, n_signals = shape
+    transposes = []
+    if n_trials > n_time:
+        transposes.append(("(n_trials, n_time_samples, n_signals)", "transpose(1, 0, 2)"))
+    if n_signals > n_time:
+        transposes += [
+            (
+                "(n_trials, n_signals, n_time_samples), as MNE's epochs.get_data() returns",
+                "transpose(2, 0, 1)",
+            ),
+            ("(n_signals, n_trials, n_time_samples)", "T"),
+        ]
+    return transposes
+
+
+def _longest_other_axis(shape: Sequence[int]) -> str:
+    """The longer of the trial and signal axes, as in ``"64 signals"``."""
+    _, n_trials, n_signals = shape
+    return f"{n_trials} trials" if n_trials > n_signals else f"{n_signals} signals"
+
+
+def _transposed_layout_error(shape: Sequence[int], expected: str) -> ValueError:
+    """The error for a recording too short for its window when its layout is
+    unusual (:func:`_is_unusual_layout`), so it is most likely transposed.
 
     It says so instead of advising a longer window; raised from the window
     error (see :func:`_recording_too_short`), by which a caller accepting
     other layouts (``expected``) recognizes it and rebuilds the message.
+    ``shape`` is the array's, read as ``(n_time_samples, n_trials, n_signals)``.
     """
+    n_time, n_trials, _ = shape
+    # With one trial x.T is also right for a 2-D array.
+    transpose = (
+        "x.T"
+        if n_trials == 1
+        else ", or ".join(
+            f"x.{call} for {order}" for order, call in _transposes_putting_time_first(shape)
+        )
+    )
     return ValueError(
         f"Your array has {n_time} time sample{'' if n_time == 1 else 's'} and "
-        f"{n_signals} signals; expected {expected}. It looks transposed: put "
-        "time on the first axis, e.g. x.T. Read as given, its recording is too "
+        f"{_longest_other_axis(shape)}; expected {expected}. It looks transposed: put "
+        f"time on the first axis, e.g. {transpose}. Read as given, its recording is too "
         "short to analyze."
     )
 
@@ -1182,9 +1246,8 @@ def _transposed_layout_hint(time_series: BackendArray) -> Iterator[None]:
     try:
         yield
     except ValueError as error:
-        n_time, _, n_signals = time_series.shape
-        if _is_recording_too_short(error) and n_time < n_signals:
-            raise _transposed_layout_error(n_time, n_signals, _TRANSFORM_LAYOUT) from error
+        if _is_recording_too_short(error) and _is_unusual_layout(time_series.shape):
+            raise _transposed_layout_error(time_series.shape, _TRANSFORM_LAYOUT) from error
         raise
 
 
@@ -1193,6 +1256,37 @@ def _listed_indices(flags: BackendArray, limit: int = 10) -> str:
     indices = np.flatnonzero(to_numpy(flags)).tolist()
     shown = ", ".join(map(str, indices[:limit]))
     return f"[{shown}, ...]" if len(indices) > limit else f"[{shown}]"
+
+
+def _warn_about_unusual_layout(shape: Sequence[int]) -> None:
+    """Warn when a ``(n_time_samples, n_trials, n_signals)`` shape is unusual
+    (:func:`_is_unusual_layout`), with the transpose for each likely order."""
+    if not _is_unusual_layout(shape):
+        return
+    fixes = "".join(
+        f"  >>> # If your array is {order}:\n  >>> time_series = time_series.{call}\n"
+        for order, call in _transposes_putting_time_first(shape)
+    )
+    if shape[1] == 1:
+        fixes = fixes.replace(
+            "(n_signals, n_trials, n_time_samples)",
+            "(n_signals, n_time_samples) or (n_signals, n_trials, n_time_samples)",
+        )
+    warnings.warn(
+        f"Your time series has only {shape[0]} time points but {_longest_other_axis(shape)}. "
+        "This seems unusual and your data may be transposed.\n"
+        "\n"
+        "Expected shape: (n_time_samples, n_trials, n_signals)\n"
+        f"Your shape: {tuple(shape)}\n"
+        "\n"
+        "A wrong axis order gives plausible but wrong results. If your data is "
+        "transposed, use:\n"
+        f"{fixes}"
+        "\n"
+        "If your data is intentionally short (e.g., very brief epochs), you can ignore this warning.",
+        UserWarning,
+        stacklevel=stacklevel_outside_package(),
+    )
 
 
 def _warn_about_unusual_time_series(
@@ -1219,24 +1313,7 @@ def _warn_about_unusual_time_series(
     ``finite_outside_artifacts`` (``artifact_samples="nonfinite"``) skips the
     finiteness check its caller has already made.
     """
-    # Warn if data appears to be transposed (very few time points, many signals)
-    n_time, _, n_signals = time_series.shape
-    if n_time < n_signals:
-        warnings.warn(
-            f"Your time series has only {n_time} time points but {n_signals} signals. "
-            "This seems unusual and your data may be transposed.\n"
-            "\n"
-            "Expected shape: (n_time_samples, n_trials, n_signals)\n"
-            f"Your shape: {time_series.shape}\n"
-            "\n"
-            "If your data is transposed, use:\n"
-            "  >>> time_series_correct = time_series.T  # or appropriate transpose\n"
-            "\n"
-            "If your data is intentionally short (e.g., very brief epochs), you can ignore this warning.",
-            UserWarning,
-            stacklevel=stacklevel_outside_package(),
-        )
-
+    _warn_about_unusual_layout(time_series.shape)
     if finite_outside_artifacts:
         return True
     is_finite = xp.isfinite(time_series)
@@ -4411,16 +4488,34 @@ class Welch:
                 )
             raise ValueError(msg)
         step_samples = max(1, int(np.around(segment_samples * (1 - segment_overlap))))
-        self._stft = ShortTimeFourierTransform(
-            time_series,
-            sampling_frequency=sampling_frequency,
-            detrend_type=detrend_type,
-            start_time=start_time,
-            n_fft_samples=n_fft_samples,
-            n_time_samples_per_window=segment_samples,
-            n_time_samples_per_step=step_samples,
-            fft_workers=fft_workers,
-        )
+        try:
+            self._stft = ShortTimeFourierTransform(
+                time_series,
+                sampling_frequency=sampling_frequency,
+                detrend_type=detrend_type,
+                start_time=start_time,
+                n_fft_samples=n_fft_samples,
+                n_time_samples_per_window=segment_samples,
+                n_time_samples_per_step=step_samples,
+                fft_workers=fft_workers,
+            )
+        except ValueError as error:
+            if not _is_recording_too_short(error):
+                raise
+            # Its message names window settings, which Welch does not have.
+            segment = (
+                f"n_time_samples_per_segment={n_time_samples_per_segment}"
+                if n_time_samples_per_segment is not None
+                else f"segment_duration={segment_duration} s ({segment_samples} samples)"
+            )
+            duration = n_time_samples / sampling_frequency
+            msg = (
+                f"{segment} is longer than the time series ({n_time_samples} samples, "
+                f"{duration:g} s at sampling_frequency={sampling_frequency:g} Hz), so no "
+                f"segment fits. Use segment_duration <= {duration} s or "
+                f"n_time_samples_per_segment <= {n_time_samples}."
+            )
+            raise ValueError(msg) from None
         self._segment_overlap = float(segment_overlap)
         # SciPy's historical 256-sample default does not scale with the
         # sampling rate, so at typical electrophysiology rates it yields a very
@@ -4860,6 +4955,7 @@ class MorletWavelet:
                     UserWarning,
                     stacklevel=stacklevel_outside_package(),
                 )
+        _warn_about_unusual_layout(data.shape)
 
     @property
     def frequencies(self) -> NDArray[np.floating]:
@@ -5865,9 +5961,17 @@ def prepare_time_series(
 
     Already properly formatted (pass-through):
 
-    >>> # Epoched data from MNE or similar: 10 trials, 5 channels, 100 timepoints
+    >>> # 10 trials of 100 samples from 5 channels: (n_time, n_trials, n_channels)
     >>> epoched_data = np.random.default_rng(0).standard_normal((100, 10, 5))
     >>> result = prepare_time_series(epoched_data)
+    >>> result.shape
+    (100, 10, 5)
+
+    A 3-D array in another order is not reordered: transpose it first. MNE's
+    ``epochs.get_data()`` is (n_epochs, n_channels, n_times):
+
+    >>> mne_data = np.random.default_rng(0).standard_normal((10, 5, 100))
+    >>> result = prepare_time_series(mne_data.transpose(2, 0, 1))
     >>> result.shape
     (100, 10, 5)
 

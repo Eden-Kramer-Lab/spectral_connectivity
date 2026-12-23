@@ -686,3 +686,10 @@ def test_surrogate_test_with_observation_weights_runs_on_the_device(xp, monkeypa
     assert np.isnan(on_device.p_value[0]).all()
     np.testing.assert_array_equal(on_device.p_value, host.p_value)
     np.testing.assert_array_equal(on_device.fwer_p_value, host.fwer_p_value)
+
+
+def test_undeclared_rfft_is_reported_on_the_device(xp):
+    """The message is built without converting device values implicitly."""
+    signals = np.random.default_rng(31).standard_normal((1, 4, 1, 100, 2))
+    with pytest.warns(UserWarning, match="look one-sided"):
+        Connectivity(xp.asarray(np.fft.rfft(signals, axis=-2)))

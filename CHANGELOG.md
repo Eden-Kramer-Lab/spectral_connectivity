@@ -332,9 +332,10 @@ The migration guide for code written against 2.x is
   coherence phase only 0 or pi. `Connectivity`, `Connectivity.from_transform`,
   and `fourier_connectivity` reject `is_one_sided`,
   `observations_are_independent`, and `time_bins_are_independent` values that
-  are not booleans (e.g. `"False"`, `None`, 0, or a transform's flag written as
+  are not booleans (e.g. `"False"`, 0, or a transform's flag written as
   a method), which `bool()` would misread; NumPy bools and 0-d boolean arrays
-  are accepted. `from_transform` does not take an `AttributeError` raised
+  are accepted, and `Connectivity(is_one_sided=None)`, the default, leaves it
+  undeclared. `from_transform` does not take an `AttributeError` raised
   inside a capability property for the attribute's absence.
 - Multitaper `taper_weighting` supports historical uniform weighting,
   eigenvalue weighting, and Thomson adaptive frequency/signal-specific
@@ -1801,6 +1802,60 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   list) raises a `TypeError` naming `n_tapers` and the integer it takes,
   where it raised NumPy's `ufunc 'isfinite'` error. A NumPy integer or a 0-d
   array is still accepted, and `n_tapers=True` keeps its `ValueError`.
+- *Unreleased:* `multitaper_connectivity`, `fourier_connectivity`, and
+  `connectivity_to_xarray` check `frequency_reduction` before computing
+  anything. Without `frequency_bands` they accepted any value, and
+  `frequency_reduction="integral"` returned the density unintegrated; it now
+  raises a `ValueError` asking for `frequency_bands`.
+- `Multitaper` and `multitaper_connectivity` (and the new transforms) also
+  warn that the axes may be in the wrong order when there are at least 10
+  trials per time sample. Twenty trials of 2000 samples from 3 signals given
+  as `(trials, time, signals)` were read as 2000 trials of 20 samples and gave
+  a plausible coherence without a message. Ordinary epochs stay below that
+  ratio (500 trials of 200 samples have 2.5); many trials of very few samples
+  can exceed it, and the warning can then be ignored. The warning, and the
+  error for a recording too short for its window, now show the transpose for
+  each likely order: `time_series.T`, which the warning suggested, turns MNE's
+  `(epochs, channels, times)` into `(times, channels, epochs)`, which has
+  trials and signals swapped and no longer warns. `multitaper_connectivity`
+  gives neither for a DataArray, whose axes it orders by name. The
+  `prepare_time_series` example no longer says that MNE epochs are already in
+  this package's order.
+- *Unreleased:* One-sided coefficients given without their frequencies raise a
+  `ValueError` that shows how to compute them
+  (`np.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency)`): in
+  `Connectivity(..., is_one_sided=True)`, in
+  `fourier_connectivity(..., is_one_sided=True)`, and from a one-sided
+  transform whose `frequencies` is `None`. They were labeled
+  `linspace(0, 0.5, n_bins)`, the grid of an even FFT length, so for an odd one
+  every bin above 0 Hz was labeled too high. Assigning a one-sided instance's
+  `fourier_coefficients` an array with another number of bins, which reset its
+  frequencies to that grid with a warning, raises too.
+- `Connectivity(coefficients)` with neither `frequencies` nor `is_one_sided`
+  warns when the coefficients look like `np.fft.rfft` output, which it reads
+  as a two-sided FFT: of the 501 bins of a 1000-sample `rfft` it returns 251,
+  as 2.0.1 did, and labels them at about twice their frequency. The sign is a real first bin
+  (0 Hz of real signals) without the conjugate symmetry of a full FFT of real
+  signals. The FFT of complex-valued signals and simulated complex
+  coefficients do not warn unless that bin is real too (set to zero, say);
+  neither do wavelet coefficients, which nothing tells from those. Assigning
+  such coefficients to an instance without declared frequencies or sidedness
+  warns as well. Pass `is_one_sided=True` with
+  `frequencies`, or `is_one_sided=False` to silence the warning.
+- *Unreleased:* `power` and `cross_spectral_density` of one-sided coefficients
+  given to `fourier_connectivity` no longer claim to be a one-sided power
+  spectral density: their `long_name` and `interpretation` say that the scale
+  is that of the coefficients, which are used as given. Plain `np.fft.rfft`
+  output gives half the power of the full FFT of the same data between 0 Hz
+  and Nyquist (an integral of 0.50 against 0.99 for unit-variance noise); the
+  values are unchanged, and the docstring and the cookbook give the scaling a
+  density needs (`sqrt(2)` at those bins). The labels of `MorletWavelet` and
+  the other transforms, whose coefficients are scaled, are unchanged, and a
+  custom one-sided transform is still taken to scale its own.
+- *Unreleased:* `Welch` given a segment longer than the time series raises a
+  `ValueError` naming `segment_duration` and `n_time_samples_per_segment`,
+  where it named `n_time_samples_per_window` and `time_window_duration`,
+  which `Welch` does not take.
 
 ### Performance
 

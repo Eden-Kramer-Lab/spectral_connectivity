@@ -87,7 +87,11 @@ def test_power_of_one_sided_coefficients_is_silent(time_series):
     )
     # (frequency, trial, signal) -> (time window, trial, taper, frequency, signal)
     half_spectrum = np.moveaxis(np.fft.rfft(time_series, axis=0), 0, 1)
-    declared = Connectivity(half_spectrum[np.newaxis, :, np.newaxis], is_one_sided=True)
+    declared = Connectivity(
+        half_spectrum[np.newaxis, :, np.newaxis],
+        is_one_sided=True,
+        frequencies=np.fft.rfftfreq(time_series.shape[0], 1 / 100),
+    )
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         morlet.power()
