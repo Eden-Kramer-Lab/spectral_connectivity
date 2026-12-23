@@ -3575,7 +3575,7 @@ class Connectivity:
             :func:`~spectral_connectivity.frequency_band_reduce`: the mean
             of the measure over the bins in the band (circular for
             ``coherence_phase``), or for ``power`` only, its integral over the
-            band (band power). Ignored without ``frequency_bands``. The
+            band (band power). ``"integral"`` needs ``frequency_bands``. The
             integral folds the cell of the Nyquist bin, which only an even
             FFT length has. One-sided coefficients passed directly
             (``is_one_sided=True``) do not record their FFT length, so a band
@@ -3644,6 +3644,9 @@ class Connectivity:
             Also raised if ``leave_out`` is not ``"observation"`` or
             ``"trial"``, or is ``"trial"`` with an expectation that does not
             average trials or with fewer than 3 trials.
+
+            ``frequency_reduction`` other than ``"mean"`` or ``"integral"``,
+            and ``"integral"`` without ``frequency_bands``, are refused.
 
             With ``frequency_bands``, before any measure is computed: for a
             band request :func:`~spectral_connectivity.frequency_band_reduce`
@@ -3829,6 +3832,18 @@ class Connectivity:
         if transformation != "auto":
             _validate_jackknife_transformation(transformation)
         _validate_interval_center(interval_center)
+        # That module imports this one, so its helper is imported here.
+        from spectral_connectivity._frequency_bands import _validate_frequency_reduction
+
+        _validate_frequency_reduction(frequency_reduction)
+        if frequency_reduction == "integral" and frequency_bands is None:
+            msg = (
+                "frequency_reduction='integral' integrates power over frequency "
+                "bands, but frequency_bands is None. Pass "
+                "frequency_bands={name: (low, high)}, or omit frequency_reduction "
+                "for an interval at each frequency."
+            )
+            raise ValueError(msg)
         keep_replicates = _validated_flag("keep_replicates", keep_replicates)
         if leave_out not in ("observation", "trial"):
             msg = f"leave_out must be 'observation' or 'trial'; got {leave_out!r}."

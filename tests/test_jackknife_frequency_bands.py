@@ -362,13 +362,36 @@ def test_replicates_are_kept_only_when_asked_for(time_series):
         "power", frequency_reduction="integral", one_sided=True, **kwargs
     )
     assert integral.frequency_reduction == "integral"
-    unbanded = connectivity.jackknife("power", frequency_reduction="integral")
+    unbanded = connectivity.jackknife("power")
     assert (unbanded.frequency_bands, unbanded.frequency_reduction) == (None, None)
     assert unbanded.leave_out == "observation"
     for value in ("yes", 1):
         with pytest.raises(TypeError, match="keep_replicates must be a bool") as error:
             connectivity.jackknife("power", keep_replicates=value)
         assert "spectrum" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"frequency_reduction": "bogus"}, "must be either 'mean' or 'integral'"),
+        (
+            {"frequency_reduction": "bogus", "frequency_bands": _BANDS},
+            "must be either 'mean' or 'integral'",
+        ),
+        ({"frequency_reduction": "integral"}, "but frequency_bands is None"),
+    ],
+    ids=["unknown", "unknown with bands", "integral without bands"],
+)
+def test_frequency_reduction_is_checked_before_computing(
+    time_series, monkeypatch, kwargs, message
+):
+    """An unknown reduction is refused with or without bands, and an integral
+    without bands to integrate over, before the measure is computed."""
+    _, connectivity = _connectivity(time_series)
+    _refuse_computing(monkeypatch, "power")
+    with pytest.raises(ValueError, match=message):
+        connectivity.jackknife("power", leave_out="trial", **kwargs)
 
 
 @pytest.mark.parametrize("transformation", ["circular", "fisher"])
