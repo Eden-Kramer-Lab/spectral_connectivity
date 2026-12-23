@@ -1083,8 +1083,8 @@ True
 cross-spectral matrix it gives is the model's population value, with no
 estimation error: what an estimate of data simulated from the model should
 find, or the connectivity of a model fitted elsewhere. Label its results with
-`connectivity_to_xarray(transform, method)`, one measure per call
-(`multitaper_connectivity` estimates from a time series and does not take a
+`connectivity_to_xarray(transform, method)`, where `method` is one measure or a
+list (`multitaper_connectivity` estimates from a time series and does not take a
 transform); `Connectivity.from_var(...)`, the shortcut for
 `Connectivity.from_transform(VARSpectrum(...))`, gives the arrays.
 `coefficients[k - 1]` is `A_k`, with the lag on the first axis (for MVGC's

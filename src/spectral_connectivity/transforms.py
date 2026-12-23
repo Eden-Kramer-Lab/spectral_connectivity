@@ -5274,7 +5274,7 @@ class VARSpectrum:
     gives the model's population connectivity, with no estimation error, for
     a fitted or a simulated model, and
     :func:`~spectral_connectivity.wrapper.connectivity_to_xarray` labels one
-    measure of it per call (:func:`~spectral_connectivity.multitaper_connectivity`
+    or more measures of it (:func:`~spectral_connectivity.multitaper_connectivity`
     estimates from a time series and does not take a transform). Fitting is
     left to other packages (see Examples).
 
@@ -5417,7 +5417,7 @@ class VARSpectrum:
     >>> round(float(connectivity.frequencies[np.argmax(power[0, :, 0])]), 1)  # Hz
     15.0
 
-    Labeled, for one measure per call:
+    Labeled (a list of measures gives a Dataset):
 
     >>> from spectral_connectivity.wrapper import connectivity_to_xarray
     >>> connectivity_to_xarray(var, "power", signal_names=["x"]).dims

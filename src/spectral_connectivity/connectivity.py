@@ -6897,9 +6897,9 @@ class Connectivity:
                 "only the non-negative frequencies, labelled by "
                 "Connectivity.frequencies (2.x returned every bin of the two-sided "
                 "transform, labelled by all_frequencies; for a real signal the "
-                "negative bins only repeated the positive ones). Label the frequency axis with "
-                "frequencies and drop indexing from the end of the axis. It also "
-                "honours expectation_type; the default is unchanged. This notice "
+                "negative bins repeat the positive ones). Label the frequency axis with "
+                "frequencies and drop indexing from the end of the axis. Values are now "
+                "fractions of the total power, and expectation_type is honoured. This notice "
                 f"will be removed in 3.2; see the migration guide: {_MIGRATION_GUIDE_URL}. "
                 + _silence_hint(SidednessWarning),
                 SidednessWarning,

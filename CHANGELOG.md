@@ -443,7 +443,7 @@ The migration guide for code written against 2.x is
   complex mean, or integral) that made each value, and the range, sign
   convention, `quantity`, and `diagonal_policy`, which hold of the band values,
   are kept.
-- The docstring of each of the 35 `Connectivity` measures has a runnable
+- The docstring of every `Connectivity` measure has a runnable
   example (the deprecated `coherence_magnitude` alias has none), and every
   directed measure states its array orientation.
 - A doctested guide for AI coding assistants (`docs/llm_guide.md`) covers the
@@ -598,19 +598,19 @@ The migration guide for code written against 2.x is
   labelled by `Connectivity.frequencies`, like every other measure; 2.x
   returned every bin of the two-sided transform, labelled by
   `all_frequencies`. For a real signal the negative bins repeat the
-  non-negative ones (the same fractions, conjugated vectors), and the
-  non-negative bins are unchanged, so code that sliced
-  `[..., :len(conn.frequencies), :]` gets the same values. Until 3.2 a call on
-  two-sided coefficients emits a `SidednessWarning` once per session.
-  The results of `multitaper_connectivity` and `connectivity_to_xarray` were
-  already trimmed so; they are unchanged and do not warn. Since the negative
+  non-negative ones (the same values, conjugated vectors), so code that sliced
+  `[..., :len(conn.frequencies), :]` gets the same bins (their values are now
+  fractions of the total power; see the migration guide). Until 3.2 a call on
+  two-sided coefficients emits a `SidednessWarning` once per session. `multitaper_connectivity` and
+  `connectivity_to_xarray`, which raised `ValueError` for this measure in 2.x,
+  return the same bins and do not warn. Since the negative
   bins are no longer decomposed, NaN or Inf coefficients confined to them no
   longer raise the `ValueError` described under Fixed.
 - `Connectivity.global_coherence` follows `expectation_type` for the settings
   that average the tapers: it decomposes the cross-spectral matrix averaged
   over the same axes as the other measures, with the kept axes leading the
-  result in the same order. The default, `"trials_tapers"`, gives the same
-  values as before (each window's trials and tapers); `"time_trials_tapers"`
+  result in the same order. The default, `"trials_tapers"`, decomposes what
+  2.x did (each window's trials and tapers); `"time_trials_tapers"`
   pools every window, trial, and taper into one value per frequency, the
   estimand of Chronux `CrossSpecMatc`'s `Ctot` on non-overlapping windows;
   `"time_tapers"` gives one value per trial; and `"tapers"` one per window and
@@ -655,13 +655,10 @@ The migration guide for code written against 2.x is
   pairwise spectral Granger and its subset form, the directed transfer
   function, directed coherence, (generalized) partial directed coherence, and
   the direct directed transfer function returned `[..., target, source]`.
-  `np.swapaxes(old, -1, -2)` gives stored 2.x arrays the new orientation. It
-  reproduces the 3.0 values of pairwise Granger, DTF, PDC, and generalized PDC
-  only where the FFT length was odd and there were at least as many
-  observations as signals: on an even FFT length every directed value changed
-  (see Fixed), directed coherence and the direct DTF changed in value
-  regardless, and with fewer observations than signals the transfer-function
-  measures are now `NaN` (see the migration guide).
+  `np.swapaxes(old, -1, -2)` gives stored 2.x arrays the new orientation, not
+  the 3.0 values: the corrections to the Wilson factorization changed every
+  directed measure (see Fixed), and with fewer observations than signals the
+  transfer-function measures are now `NaN` (see the migration guide).
 - The array backend is selected once, in `spectral_connectivity._backend`,
   instead of in each module: an unrecognized `SPECTRAL_CONNECTIVITY_ENABLE_GPU`
   value now warns (2.x silently used the CPU), and the "Using CPU/GPU" message
@@ -1421,6 +1418,9 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   (`power` returns float32 for complex64 Fourier coefficients passed directly
   to `Connectivity`, as in 2.x; `Multitaper` uses float64 tapers, so its
   coefficients and power are double precision whatever the input dtype.)
+- `coherency`, `coherence_magnitude` (now `magnitude_squared_coherence`),
+  `coherence_phase`, and `imaginary_coherence` are `NaN`, with a `UserWarning`,
+  for a pair with a dead channel, where they are undefined (2.x: 0).
 - On a pair with a dead channel, `debiased_squared_phase_lag_index` is 0
   (2.x: `-1/(n-1)`) and `debiased_squared_weighted_phase_lag_index` is 0 (2.x:
   `NaN`); the phase-locking value and pairwise phase consistency stay `NaN`
@@ -1434,8 +1434,11 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   observations (`coherence_fisher_z_transform` used its `n_obs2=0` default as a
   sample size), so `group_delay` returned `NaN` delays and slopes and `delay`
   only the constants `2πk` between signals; the one-sample z-score now has no
-  second-sample terms. Undefined p-values are excluded consistently from BH and
-  Bonferroni families.
+  second-sample terms.
+- `adjust_for_multiple_comparisons`, `Benjamini_Hochberg_procedure`, and
+  `Bonferroni_correction` leave NaN p-values out of the family they correct
+  for. 2.x counted them as tests, so with NaN p-values more of the others can
+  now be significant.
 - Statistical helpers validate confidence levels, spectra, firing rates,
   p-values, correction methods, and, in the z-transforms and
   `power_confidence_intervals`, observation counts (`coherence_bias`,
