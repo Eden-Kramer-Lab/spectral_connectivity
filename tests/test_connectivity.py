@@ -24,6 +24,7 @@ from spectral_connectivity.connectivity import (
     _max_psd_discrepancy,
     _total_inflow,
     _total_outflow,
+    _unwrap_across_undefined,
 )
 from spectral_connectivity.simulate import simulate_MVAR, simulate_shared_oscillation
 from spectral_connectivity.statistics import jackknife_confidence_interval
@@ -5627,3 +5628,21 @@ def test_connectivity_warnings_point_at_the_caller(case):
     matching = [w for w in record if match in str(w.message)]
     assert matching, [str(w.message)[:80] for w in record]
     assert {w.filename for w in matching} == {__file__}
+
+
+def test_unwrap_passes_no_undefined_phase_to_numpy(monkeypatch):
+    """A series that is NaN throughout stays NaN without reaching np.unwrap,
+    which warns of NaN from NumPy 2.6; the other series unwrap as if alone."""
+    phase = np.array([[np.nan] * 4, [0.0, 2.0, np.nan, -2.5]])
+    unwrap = np.unwrap
+
+    def unwrap_of_defined(values, **kwargs):
+        assert not np.isnan(values).any()
+        return unwrap(values, **kwargs)
+
+    monkeypatch.setattr(np, "unwrap", unwrap_of_defined)
+    unwrapped = _unwrap_across_undefined(phase)
+    assert np.isnan(unwrapped[0]).all()
+    # From the 2.0 before the gap, -2.5 is nearest as 2 pi - 2.5; from the
+    # first phase, 0.0, it would stay -2.5.
+    np.testing.assert_allclose(unwrapped[1], [0.0, 2.0, np.nan, 2 * np.pi - 2.5], rtol=1e-15)
