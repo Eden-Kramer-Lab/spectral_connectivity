@@ -528,7 +528,7 @@ class TestGlobalCoherence:
         coefficients = self.rng.standard_normal(
             (1, 6, 2, 5, 3)
         ) + 1j * self.rng.standard_normal((1, 6, 2, 5, 3))
-        conn = Connectivity(coefficients, is_one_sided=True)
+        conn = Connectivity(coefficients, is_one_sided=True, frequencies=np.arange(5))
         fractions, vectors = conn.global_coherence(max_rank=2)
         assert fractions.shape == (1, 5, 2)
         assert vectors.shape == (1, 5, 3, 2)

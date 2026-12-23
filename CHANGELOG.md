@@ -1802,6 +1802,16 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   gives neither warning for a DataArray, whose axes it orders by name. The
   `prepare_time_series` example no longer says that MNE epochs are already in
   this package's order.
+- *Unreleased:* One-sided coefficients given without their frequencies raise a
+  `ValueError` that shows how to compute them
+  (`np.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency)`): in
+  `Connectivity(..., is_one_sided=True)`, in
+  `fourier_connectivity(..., is_one_sided=True)`, and from a one-sided
+  transform whose `frequencies` is `None`. They were labeled
+  `linspace(0, 0.5, n_bins)`, the grid of an even FFT length, so for an odd one
+  every bin above 0 Hz was labeled too high. Assigning a one-sided instance's
+  `fourier_coefficients` an array with another number of bins, which reset its
+  frequencies to that grid with a warning, raises too.
 
 ### Performance
 

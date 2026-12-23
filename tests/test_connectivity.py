@@ -194,7 +194,9 @@ def test_one_sided_power_and_csd_return_detached_arrays():
     coefficients = rng.standard_normal((1, 20, 3, 9, 2)) + 1j * rng.standard_normal(
         (1, 20, 3, 9, 2)
     )
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = Connectivity(
+        coefficients, is_one_sided=True, frequencies=np.arange(coefficients.shape[-2])
+    )
 
     power = connectivity.power()
     power *= 2.0
@@ -2323,7 +2325,12 @@ def test_weighted_phase_lag_moments_are_computed_per_request(hann_morlet_coeffic
     lone measure computes only the moments it needs, and a later measure adds
     only its missing ones."""
     coefficients, weights = hann_morlet_coefficients
-    conn = Connectivity(coefficients, observation_weights=weights, is_one_sided=True)
+    conn = Connectivity(
+        coefficients,
+        observation_weights=weights,
+        is_one_sided=True,
+        frequencies=[10.0, 20.0],
+    )
     # Only the weights keep this on the per-request path.
     assert conn.n_observations >= PHASE_LAG_ALL_MOMENTS_MIN_OBSERVATIONS
     cache = conn._imaginary_moment_cache
@@ -2354,7 +2361,12 @@ def test_weighted_phase_lag_index_is_exactly_one_at_a_tiny_constant_lag(
         signal = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
         weights = None
     lagged = np.stack([signal, signal * np.exp(-1j * 1e-13)], axis=-1)
-    conn = Connectivity(lagged, observation_weights=weights, is_one_sided=weighted)
+    conn = Connectivity(
+        lagged,
+        observation_weights=weights,
+        is_one_sided=weighted,
+        frequencies=[10.0, 20.0] if weighted else None,
+    )
 
     np.testing.assert_array_equal(conn.weighted_phase_lag_index()[..., 0, 1], 1.0)
     np.testing.assert_array_equal(conn.phase_lag_index()[..., 0, 1], 1.0)
@@ -2366,7 +2378,12 @@ def test_phase_lag_moments_match_definition_under_observation_weights(
     """With observation weights, each moment is the weighted mean over trials
     and smoothing samples of a function of Im(X_i conj X_j), diagonal zeroed."""
     coefficients, weights = hann_morlet_coefficients
-    conn = Connectivity(coefficients, observation_weights=weights, is_one_sided=True)
+    conn = Connectivity(
+        coefficients,
+        observation_weights=weights,
+        is_one_sided=True,
+        frequencies=[10.0, 20.0],
+    )
 
     real, imag = coefficients.real, coefficients.imag
     imaginary = (
@@ -4144,7 +4161,9 @@ def test_power_two_sided_is_refused_for_one_sided_coefficients():
     coefficients = rng.standard_normal((1, 4, 2, 5, 2)) + 1j * rng.standard_normal(
         (1, 4, 2, 5, 2)
     )
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = Connectivity(
+        coefficients, is_one_sided=True, frequencies=np.arange(coefficients.shape[-2])
+    )
     with pytest.raises(ValueError, match="one-sided coefficients"):
         connectivity.power(one_sided=False)
 

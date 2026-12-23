@@ -382,21 +382,39 @@ def test_reassigning_same_geometry_keeps_coordinates_without_warning():
     np.testing.assert_array_equal(conn.frequencies, freqs_before)
 
 
-def test_reassigning_one_sided_geometry_keeps_nonnegative_frequencies():
+def test_reassigning_one_sided_geometry_is_refused():
+    """The new bins' frequencies are unknown, and only the constructor takes
+    them; the refused assignment leaves the instance as it was."""
     rng = np.random.default_rng(26)
     coefficients = rng.standard_normal((2, 3, 1, 5, 2)) + 1j * rng.standard_normal(
         (2, 3, 1, 5, 2)
     )
-    conn = Connectivity(coefficients, is_one_sided=True)
+    frequencies = np.fft.rfftfreq(9, 1 / 100)
+    conn = Connectivity(coefficients, is_one_sided=True, frequencies=frequencies)
 
     replacement = rng.standard_normal((2, 3, 1, 7, 2)) + 1j * rng.standard_normal(
         (2, 3, 1, 7, 2)
     )
-    with pytest.warns(UserWarning, match="changed the FFT/time geometry"):
+    with pytest.raises(ValueError, match=r"5 to 7, .* Construct a new Connectivity"):
         conn.fourier_coefficients = replacement
+    np.testing.assert_array_equal(conn.frequencies, frequencies)
+    np.testing.assert_array_equal(to_host(conn.fourier_coefficients), coefficients)
 
-    np.testing.assert_array_equal(conn.frequencies, np.linspace(0.0, 0.5, 7))
+    conn.fourier_coefficients = replacement[..., :5, :]  # the same bins
+    np.testing.assert_array_equal(conn.frequencies, frequencies)
     assert conn.is_one_sided
+
+
+@pytest.mark.parametrize("n_fft", [90, 89])
+def test_one_sided_coefficients_need_their_frequencies(n_fft):
+    """A grid of K bins from 0 to 0.5 is right only for the rfft of an even
+    length: for an odd one every bin above 0 Hz would be labeled too high."""
+    coefficients = np.zeros((1, 3, 1, n_fft // 2 + 1, 2), dtype=complex)
+    with pytest.raises(ValueError, match=r"np\.fft\.rfftfreq\(n_fft_samples, 1 / sampling"):
+        Connectivity(coefficients, is_one_sided=True)
+    frequencies = np.fft.rfftfreq(n_fft, 1 / 250)
+    connectivity = Connectivity(coefficients, is_one_sided=True, frequencies=frequencies)
+    np.testing.assert_array_equal(connectivity.frequencies, frequencies)
 
 
 def test_reassigning_incompatible_geometry_clears_observation_weights():
@@ -407,7 +425,6 @@ def test_reassigning_incompatible_geometry_clears_observation_weights():
     weights = np.ones((*coefficients.shape[:-1], 1))
     conn = Connectivity(
         coefficients,
-        is_one_sided=True,
         observation_weights=weights,
     )
 
@@ -418,7 +435,7 @@ def test_reassigning_incompatible_geometry_clears_observation_weights():
         conn.fourier_coefficients = replacement
 
     assert conn.observation_weights is None
-    assert conn.power().shape == (2, 7, 2)
+    assert conn.power().shape == (2, 4, 2)
 
 
 def test_connectivity_rejects_mismatched_coordinate_lengths():

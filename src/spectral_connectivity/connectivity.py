@@ -1055,6 +1055,24 @@ def _require_fft_order(frequencies: Any) -> None:
         raise ValueError(msg)
 
 
+def _one_sided_without_frequencies() -> ValueError:
+    """The error for one-sided coefficients given without their frequencies.
+
+    ``linspace(0, 0.5, n_bins)`` would be their grid only for the rfft of an
+    even length: for an odd one every bin above 0 Hz would be mislabeled.
+    """
+    return ValueError(
+        "One-sided coefficients (is_one_sided=True) need frequencies, the "
+        "frequency of each bin: the number of bins does not give them, because "
+        "np.fft.rfft returns as many for an even FFT length as for the next odd "
+        "one, at different frequencies, and wavelet coefficients can have any. "
+        "For np.fft.rfft output pass "
+        "frequencies=np.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency). A "
+        "one-sided transform given to Connectivity.from_transform must define "
+        "them as its frequencies attribute."
+    )
+
+
 class Connectivity:
     """
     Compute functional and directed connectivity measures from spectral data.
@@ -1091,7 +1109,10 @@ class Connectivity:
           every named axis; keep the rest
     frequencies : NDArray[floating], shape (n_frequencies,), optional
         Frequency values in Hz corresponding to FFT bins. If None, uses
-        normalized frequencies.
+        normalized frequencies, ``numpy.fft.fftfreq(n_frequencies)``. Required
+        with ``is_one_sided=True``, whose number of bins does not give their
+        frequencies: for ``numpy.fft.rfft`` output pass
+        ``numpy.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency)``.
     time : NDArray[floating], shape (n_time_windows,), optional
         Time values in seconds for each time window. If None, uses indices.
     dtype : np.dtype, default=complex128
@@ -1109,7 +1130,8 @@ class Connectivity:
         this value. The factorization returns early once every sub-spectrum has
         converged, so a large ceiling is cheap for well-conditioned data.
     is_one_sided : bool, default=False
-        Whether coefficients contain only non-negative frequencies. One-sided
+        Whether coefficients contain only non-negative frequencies, given in
+        ``frequencies``. One-sided
         transforms are returned without FFT half-spectrum slicing or power
         doubling and cannot be used by Wilson-factorized directed measures.
     observation_weights : ndarray, optional
@@ -1415,11 +1437,9 @@ class Connectivity:
         if time is not None:
             _validate_coordinate("time", time, n_time_windows)
         if frequencies is None:
-            frequencies = (
-                xp.linspace(0.0, 0.5, n_fft_samples)
-                if self._is_one_sided
-                else xp.fft.fftfreq(n_fft_samples)
-            )
+            if self._is_one_sided:
+                raise _one_sided_without_frequencies()
+            frequencies = xp.fft.fftfreq(n_fft_samples)
         time_values = xp.arange(n_time_windows) if time is None else time
         # Frequencies live on the backend (``frequencies`` indexes them with a
         # device index array); time is a host coordinate (see ``time`` users).
@@ -1569,6 +1589,15 @@ class Connectivity:
                 f"numpy.fft.fft), not its real part or magnitude."
             )
             raise TypeError(msg)
+        n_known = len(getattr(self, "_frequencies", ()))
+        if getattr(self, "_is_one_sided", False) and n_known not in (0, value.shape[-2]):
+            msg = (
+                "Reassigning fourier_coefficients changed the number of one-sided "
+                f"bins from {n_known} to {value.shape[-2]}, whose frequencies are "
+                "not known. Construct a new Connectivity with the new coefficients "
+                "and their frequencies."
+            )
+            raise ValueError(msg)
         # Power spectral density can be computed on single signals, but
         # connectivity metrics require >= 2 signals; that is validated per-method
         # in _validate_multiple_signals.
@@ -1648,11 +1677,7 @@ class Connectivity:
             if frequencies_stale:
                 # A half bandwidth is in the units of the discarded coordinate.
                 self._half_bandwidth = None
-                self._frequencies = (
-                    xp.linspace(0.0, 0.5, n_fft_samples)
-                    if getattr(self, "_is_one_sided", False)
-                    else xp.fft.fftfreq(n_fft_samples)
-                )
+                self._frequencies = xp.fft.fftfreq(n_fft_samples)
             if time_stale:
                 self.time = np.arange(n_time_windows)  # host coordinate, as in __init__
                 # Nothing says the new windows are disjoint; assume they may overlap.

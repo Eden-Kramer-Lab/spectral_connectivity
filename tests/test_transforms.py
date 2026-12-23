@@ -2181,6 +2181,7 @@ def test_morlet_boxcar_edge_mask_counts_the_valid_bins_of_each_frequency():
         kept = Connectivity(
             coefficients[valid[:, frequency]][..., [frequency], :],
             expectation_type="time_trials_tapers",
+            frequencies=transform.frequencies[[frequency]],
             is_one_sided=True,
         )
         assert n_kept[frequency] == kept.n_observations
@@ -2278,6 +2279,7 @@ def test_morlet_uniform_weights_take_unweighted_path(edge_mode):
     coefficients = transform.fft()
     weighted = Connectivity(
         coefficients,
+        frequencies=transform.frequencies,
         is_one_sided=True,
         observation_weights=np.ones((*coefficients.shape[:-1], 1)),
     )

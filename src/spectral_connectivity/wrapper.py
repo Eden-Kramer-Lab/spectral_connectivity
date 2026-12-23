@@ -58,6 +58,7 @@ from spectral_connectivity.connectivity import (
     _SILENCE_ORIENTATION_WARNING,
     Connectivity,
     DirectedOrientationWarning,
+    _one_sided_without_frequencies,
     _select_measure_frequencies,
 )
 from spectral_connectivity.transforms import (
@@ -2087,7 +2088,9 @@ def fourier_connectivity(
         ``units="cycles/sample"``. Its ``units`` must be a spelling of Hz or
         cycles/sample (e.g. ``"Hertz"``, ``"1/s"``, ``"s-1"``, ``"cycles/s"``,
         ignoring case and whitespace) or empty; convert other units first.
-        Without either, bins are labeled in normalized cycles/sample.
+        Without either, the bins of a two-sided spectrum are labeled in
+        normalized cycles/sample, and one-sided coefficients
+        (``is_one_sided=True``) raise ``ValueError``.
     time : array, shape (n_time,), optional
         Center time of each window in seconds; defaults to window indices.
         Taken from the DataArray time coordinate when not given, including a
@@ -2118,8 +2121,9 @@ def fourier_connectivity(
     is_one_sided : bool, optional
         Declare whether the coefficients cover only non-negative frequencies.
         When no frequency coordinate is available the sidedness cannot be
-        inferred: pass ``True`` for one-sided input (e.g. ``rfft`` output) or
-        ``False`` for a full FFT-order spectrum. ``False`` is honored as a
+        inferred: pass ``False`` for a full FFT-order spectrum. ``True`` (e.g.
+        for ``rfft`` output) needs ``frequencies``, because the number of bins
+        does not give them. ``False`` is honored as a
         declaration, so measures that require a two-sided spectrum run on the
         coefficients as given; they warn if the coefficients are not
         conjugate-symmetric, as the FFT of real-valued signals is, because
@@ -2229,12 +2233,14 @@ def fourier_connectivity(
                 "fourier_connectivity received no frequency coordinate and no "
                 "is_one_sided flag; assuming a two-sided spectrum in standard "
                 "FFT order. For rfft or wavelet coefficients (non-negative "
-                "frequencies only) pass is_one_sided=True, otherwise "
-                "is_one_sided=False to silence this warning.",
+                "frequencies only) pass is_one_sided=True and frequencies, "
+                "otherwise is_one_sided=False to silence this warning.",
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
             )
-        one_sided = bool(is_one_sided) if is_one_sided is not None else False
+        if is_one_sided:
+            raise _one_sided_without_frequencies()
+        one_sided = False
 
     # No default measure needs a two-sided spectrum, so the defaults suit any input.
     # The request and its settings are checked before the coefficients are copied.
@@ -2280,17 +2286,6 @@ def fourier_connectivity(
         # two-sided with is_one_sided=False; other directional measures such as
         # dPLI and PSI remain valid on one-sided coefficients.
         two_sided_methods = [name for name in methods if _requires_two_sided(name)]
-        if two_sided_methods and one_sided:
-            # The caller already declared one-sided input, so no frequency vector
-            # would enable Wilson factorization -- give the accurate reason.
-            msg = (
-                f"Measures {sorted(set(two_sided_methods))} require a full "
-                "two-sided spectrum in standard FFT order. One-sided transforms "
-                "(is_one_sided=True) support functional connectivity measures but "
-                "not Wilson-factorized measures. Request only one-sided-compatible "
-                "measures, or supply full two-sided coefficients."
-            )
-            raise ValueError(msg)
         if two_sided_methods and is_one_sided is None:
             msg = (
                 f"Measures {sorted(set(two_sided_methods))} require a full "
@@ -2321,9 +2316,9 @@ def fourier_connectivity(
                     "coefficients (e.g. rfft or wavelet output) are declared "
                     f"two-sided, and then {sorted(set(two_sided_methods))}, which "
                     "require a two-sided spectrum, are wrong; or when the signals "
-                    "are complex-valued. Pass is_one_sided=True for one-sided "
-                    "coefficients and request only one-sided-compatible measures, "
-                    "or pass the full two-sided FFT of real-valued signals.",
+                    "are complex-valued. Pass is_one_sided=True and frequencies for "
+                    "one-sided coefficients and request only one-sided-compatible "
+                    "measures, or pass the full two-sided FFT of real-valued signals.",
                     UserWarning,
                     stacklevel=stacklevel_outside_package(),
                 )

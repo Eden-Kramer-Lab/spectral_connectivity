@@ -688,8 +688,8 @@ class SpectralTransform(Protocol):
         transform lists them in standard FFT order (``numpy.fft.fftfreq``); a
         one-sided transform lists non-negative, strictly increasing values.
         ``None`` makes :class:`Connectivity` use normalized frequencies in cycles per
-        sample: ``numpy.fft.fftfreq(n_fft_samples)`` for a two-sided transform,
-        ``numpy.linspace(0, 0.5, n_fft_samples)`` for a one-sided one.
+        sample, ``numpy.fft.fftfreq(n_fft_samples)``; a one-sided transform
+        must give them, as its number of bins does not.
     time : ndarray, shape (n_time_windows,), or None
         Time of each time window, in seconds. ``None`` makes
         :class:`Connectivity` use the window indices.

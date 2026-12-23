@@ -395,7 +395,9 @@ def test_conjugation_leaves_0_hz_and_nyquist_untested(n_fft, is_one_sided):
     if is_one_sided:
         # (n_fft, trial, signal) -> (time window, trial, taper, frequency, signal)
         coefficients = np.fft.rfft(time_series, axis=0).transpose(1, 0, 2)[None, :, None]
-        connectivity = Connectivity(coefficients, is_one_sided=True)
+        connectivity = Connectivity(
+            coefficients, is_one_sided=True, frequencies=np.fft.rfftfreq(n_fft)
+        )
     else:
         multitaper = Multitaper(
             time_series, sampling_frequency=n_fft, time_halfbandwidth_product=1
@@ -708,7 +710,9 @@ def test_single_unit_refusal_for_one_morlet_trial_names_only_its_remedies():
 
 def test_phase_rotation_refuses_one_sided_coefficients():
     rng = np.random.default_rng(13)
-    connectivity = Connectivity(_coefficients(rng, (1, 4, 3, 9, 2)), is_one_sided=True)
+    connectivity = Connectivity(
+        _coefficients(rng, (1, 4, 3, 9, 2)), is_one_sided=True, frequencies=np.arange(9)
+    )
     with pytest.raises(ValueError, match="needs two-sided coefficients"):
         connectivity.surrogate_test(
             "magnitude_squared_coherence", kind="phase_rotation", half_bandwidth=0.05
