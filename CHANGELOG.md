@@ -155,8 +155,8 @@ The migration guide for code written against 2.x is
   single trial, that window is not tested (NaN p-values, with a warning) and
   is in no family's maximum, and weights that leave every bin fewer than 2
   are refused. The warning about few distinct conjugations counts the
-  tested bin with fewest units, and names the `fwer_axis` that makes each
-  time window its own family where only the windows differ in their units.
+  tested bin with fewest units, and names the `fwer_axis` that separates
+  the time windows where that keeps such bins out of the other bins' families.
 - `Connectivity` takes and exposes `half_bandwidth`, which
   `Connectivity.from_transform` reads from a transform's optional
   `half_bandwidth` attribute; `Multitaper.half_bandwidth` is

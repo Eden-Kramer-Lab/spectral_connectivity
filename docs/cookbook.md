@@ -588,8 +588,9 @@ sets the null, so choose it for the question:
   `time_bins_are_disjoint=True` if they do not. The units are counted in each
   window: where `artifact_samples` leaves a window one trial, it is not tested
   (NaN p-values, with a warning), and a window left few trials can dominate
-  the family maximum under `"conjugation"`, so `fwer_axis=(1, 2, 3)` then
-  corrects each window on its own.
+  the family maximum under `"conjugation"`, so `fwer_axis=(1, 2, 3)`
+  (`(1, 2)` for `phase_slope_index`, which has no frequency axis) then corrects
+  each window on its own.
 
 Here signal 1 is signal 0 delayed by 3 samples (6 ms) and signal 2 is
 independent:

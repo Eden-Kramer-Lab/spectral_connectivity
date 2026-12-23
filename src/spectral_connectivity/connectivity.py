@@ -4219,16 +4219,18 @@ class Connectivity:
 
         ``units`` holds the unit count of each element of the result, whose
         axes are named ``dims`` (``None`` if unknown). Where
-        ``observation_weights`` leave some bins of a family fewer units than
-        others, the warning says that those bins can dominate its maximum. It
-        suggests making each time window its own family only if every family
-        then has bins of equal units.
+        ``observation_weights`` leave such a bin in one family with bins of
+        more units, the warning says that it can dominate the family's
+        maximum. It suggests separating the time windows only if no family
+        then mixes them.
         """
         if not tested.any():
             return
         tested_units = units[tested]
         n_units = int(tested_units.min())
-        if n_units - 1 >= math.log2(n_surrogates):
+        # n units have 2 ** (n - 1) distinct conjugations.
+        enough_units = math.log2(n_surrogates) + 1
+        if n_units >= enough_units:
             return
         # Flipping every unit conjugates the whole spectrum, which leaves
         # the measures symmetric under conjugation unchanged.
@@ -4236,13 +4238,13 @@ class Connectivity:
         uneven = int(tested_units.max()) > n_units
         where = " with nonzero observation_weights in some tested bins" if uneven else ""
 
-        def uneven_within(axes: tuple[int, ...]) -> bool:
-            fewest = np.where(tested, units, np.iinfo(np.intp).max).min(axis=axes)
-            most = np.where(tested, units, 0).max(axis=axes)
-            return bool((fewest < most).any())
+        def mixes_few_and_more(axes: tuple[int, ...]) -> bool:
+            fewest = units.min(axis=axes, where=tested, initial=np.iinfo(np.intp).max)
+            most = units.max(axis=axes, where=tested, initial=0)
+            return bool(((fewest < enough_units) & (fewest < most)).any())
 
         family = ""
-        if uneven_within(family_axes):
+        if mixes_few_and_more(family_axes):
             family = (
                 " Such bins can dominate the family maximum and raise fwer_p_value "
                 "in the bins with more units"
@@ -4253,9 +4255,9 @@ class Connectivity:
                 dims is not None
                 and dims[0] == "time"
                 and within_window
-                and not uneven_within(within_window)
+                and not mixes_few_and_more(within_window)
             ):
-                family += f"; fwer_axis={within_window} makes each time window its own family"
+                family += f"; fwer_axis={within_window} separates the time windows"
             family += "."
         warnings.warn(
             f"surrogate_test(kind='conjugation'): only {n_units} independent "
