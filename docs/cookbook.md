@@ -21,6 +21,21 @@ array works too.
 
 ```
 
+An array in another order is read as if it were in this one, and gives
+plausible but wrong results; only the clearest cases warn. MNE's
+`epochs.get_data()` is `(n_epochs, n_channels, n_times)`, so put time first:
+
+```python
+>>> mne_data = rng.standard_normal((4, 3, 1000))  # epochs.get_data()
+>>> mne_data.transpose(2, 0, 1).shape  # (n_time_samples, n_trials, n_signals)
+(1000, 4, 3)
+
+```
+
+An array `(n_trials, n_time_samples, n_signals)` needs `.transpose(1, 0, 2)`.
+A [labeled DataArray](#pass-a-labeled-dataarray) needs neither: its dimension
+names give the order.
+
 ## Discover the available measures
 
 `list_measures()` enumerates every valid `method` name, with its output

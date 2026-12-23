@@ -420,6 +420,21 @@ def test_transposed_input_names_its_layout(call, expected):
     assert "window" in str(excinfo.value.__cause__)
 
 
+@pytest.mark.parametrize("transform", [multitaper_connectivity, Multitaper])
+def test_transposed_trials_error_names_the_transpose(transform):
+    """With several trials ``x.T`` is right only for (signals, trials, time);
+    for (trials, signals, time), as MNE's epochs are, it would swap trials and
+    signals, so the message shows the transpose of each order."""
+    epochs = np.zeros((10, 32, 201))
+    with pytest.raises(
+        ValueError,
+        match=r"put time on the first axis, e\.g\. x\.transpose\(2, 0, 1\) for "
+        r"\(n_trials, n_signals, n_time_samples\), .* or x\.T for "
+        r"\(n_signals, n_trials, n_time_samples\)\. Read as given",
+    ):
+        transform(epochs, 200, time_window_duration=0.5)
+
+
 def test_short_window_without_transposed_layout_keeps_its_message():
     """An array with more time samples than signals keeps the window advice."""
     with pytest.raises(ValueError, match=r"^time_halfbandwidth_product \(NW=3\)"):

@@ -33,6 +33,10 @@ from tests._backend_helpers import to_device, to_host
 from tests._monte_carlo import replicate_mean_and_limit
 from tests._var_oracle import _analytic_var
 
+# The replicate datasets are stacked on Multitaper's trial axis, thousands of
+# short trials, which is the shape of trials read as time samples.
+pytestmark = pytest.mark.filterwarnings("ignore:Your time series has only .* trials")
+
 # 19 surrogates: p-values are multiples of 1/20, so P(p <= alpha) is exactly
 # floor(20 alpha) / 20 for an exact test without ties. 0.09 is off the grid:
 # a p-value computed as b / n instead of (1 + b) / (n + 1) rejects 10% there.

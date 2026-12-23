@@ -1401,6 +1401,7 @@ _RNG = np.random.default_rng(42)
 _WITH_NAN = _RNG.standard_normal((100, 1, 1))
 _WITH_NAN[50, 0, 0] = np.nan
 _TRANSPOSED = _RNG.standard_normal((10, 1, 100))  # fewer time points than signals
+_TRIALS_FIRST = _RNG.standard_normal((20, 200, 3))  # (trials, time, signals)
 _LONG = _RNG.standard_normal((1000, 1, 1))
 _TWO_SIGNALS = _RNG.standard_normal((4000, 1, 2))
 _GAP = {"time_window_duration": 0.5, "time_window_step": 1.0}
@@ -1428,6 +1429,7 @@ _ONE_TAPER = {
 }
 _NAN_MESSAGE = "NaN or infinite value"
 _TRANSPOSED_MESSAGE = "data may be transposed"
+_TRIALS_FIRST_MESSAGE = "20 time points but 200 trials"
 _GAP_MESSAGE = "creates gaps"
 _LARGE_NW_MESSAGE = "unusually large"
 _ADAPTIVE_MESSAGE = "did not converge"
@@ -1479,6 +1481,36 @@ _ADAPTIVE_MESSAGE = "did not converge"
             lambda: Welch(_TRANSPOSED, 1000, n_time_samples_per_segment=4),
             _TRANSPOSED_MESSAGE,
             id="Welch-transposed",
+        ),
+        pytest.param(
+            lambda: Multitaper(_TRIALS_FIRST, 1000),
+            _TRIALS_FIRST_MESSAGE,
+            id="Multitaper-trials_first",
+        ),
+        pytest.param(
+            lambda: ShortTimeFourierTransform(_TRIALS_FIRST, 1000),
+            _TRIALS_FIRST_MESSAGE,
+            id="STFT-trials_first",
+        ),
+        pytest.param(
+            lambda: Welch(_TRIALS_FIRST, 1000, n_time_samples_per_segment=10),
+            _TRIALS_FIRST_MESSAGE,
+            id="Welch-trials_first",
+        ),
+        pytest.param(
+            lambda: MorletWavelet(_TRIALS_FIRST, 1000, frequencies=[300.0], n_cycles=3),
+            _TRIALS_FIRST_MESSAGE,
+            id="MorletWavelet-trials_first",
+        ),
+        pytest.param(
+            lambda: MorletWavelet(_TRANSPOSED, 1000, frequencies=[300.0], n_cycles=3),
+            _TRANSPOSED_MESSAGE,
+            id="MorletWavelet-transposed",
+        ),
+        pytest.param(
+            lambda: multitaper_connectivity(_TRIALS_FIRST, 1000, **_POWER),
+            _TRIALS_FIRST_MESSAGE,
+            id="wrapper-trials_first",
         ),
         pytest.param(
             lambda: multitaper_connectivity(_WITH_NAN, 1000, **_POWER),
@@ -1548,14 +1580,65 @@ def test_warnings_point_at_the_users_call(call, message):
 
 
 @pytest.mark.parametrize(
+    ("shape", "advice", "time_first"),
+    [
+        # (trials, time, signals), also with more signals than trials
+        ((20, 2000, 3), "time_series.transpose(1, 0, 2)", (2000, 20, 3)),
+        ((20, 2000, 32), "time_series.transpose(1, 0, 2)", (2000, 20, 32)),
+        # (trials, signals, time), as MNE's epochs.get_data()
+        ((60, 32, 201), "time_series.transpose(2, 0, 1)", (201, 60, 32)),
+        ((5, 64, 1000), "time_series.transpose(2, 0, 1)", (1000, 5, 64)),
+        # (signals, trials, time)
+        ((32, 60, 201), "time_series.T", (201, 60, 32)),
+        ((3, 1, 2000), "time_series.T", (2000, 1, 3)),
+    ],
+)
+def test_layout_warning_s_advice_puts_time_first(shape, advice, time_first):
+    """The transpose the warning shows for each order gives (time, trials,
+    signals). ``time_series.T`` alone would turn MNE's order into (time,
+    signals, trials), which is as wrong and no longer warned about."""
+    time_series = np.zeros(shape)
+    # Its windows may be as short as 2 samples; Multitaper's tapers need more.
+    with pytest.warns(UserWarning, match="Your time series has only") as record:
+        ShortTimeFourierTransform(time_series, 1000)
+    (warning,) = record
+    assert f">>> time_series = {advice}\n" in str(warning.message)
+    assert eval(advice, {"time_series": time_series}).shape == time_first
+
+
+@pytest.mark.parametrize("shape", [(200, 500, 3), (100, 999, 2), (100, 1, 2)])
+def test_many_short_trials_are_not_warned_about(shape):
+    """Fewer than 10 trials per time sample is an ordinary epoched recording."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Multitaper(np.ones(shape), 1000)
+
+
+@pytest.mark.parametrize("n_trials_and_signals", [(300, 2), (2, 40)])
+def test_layout_is_not_questioned_when_dimension_names_give_it(n_trials_and_signals):
+    """multitaper_connectivity puts a DataArray's axes in order by name, so few
+    time samples are no sign of a wrong order; the bare array is warned about."""
+    n_trials, n_signals = n_trials_and_signals
+    data = np.random.default_rng(0).standard_normal((n_trials, 20, n_signals))
+    labeled = xr.DataArray(data, dims=("trial", "time", "signal"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = multitaper_connectivity(labeled, 1000, method="power")
+    with pytest.warns(UserWarning, match="Your time series has only 20 time points"):
+        bare = multitaper_connectivity(data.transpose(1, 0, 2), 1000, method="power")
+    np.testing.assert_array_equal(result.values, bare.values)
+
+
+@pytest.mark.parametrize(
     ("time_series", "kwargs"),
     [
         (_WITH_NAN, {}),
         (_TRANSPOSED, {}),
+        (_TRIALS_FIRST, {}),
         (_LONG, _GAP),
         (_LONG, _GAP_IN_SAMPLES),
     ],
-    ids=["nan", "transposed", "gap", "gap_in_samples"],
+    ids=["nan", "transposed", "trials_first", "gap", "gap_in_samples"],
 )
 def test_stft_that_fails_to_construct_does_not_warn_first(time_series, kwargs):
     """Input warnings come after every check, so an invalid STFT only raises."""

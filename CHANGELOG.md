@@ -1788,6 +1788,20 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   anything. Without `frequency_bands` they accepted any value, and
   `frequency_reduction="integral"` returned the density unintegrated; it now
   raises a `ValueError` asking for `frequency_bands`.
+- `Multitaper` and `multitaper_connectivity` (and the new transforms) also
+  warn that the axes may be in the wrong order when there are at least 10
+  trials per time sample. Twenty trials of 2000 samples from 3 signals given
+  as `(trials, time, signals)` were read as 2000 trials of 20 samples and gave
+  a plausible coherence without a message. Ordinary epochs stay below that
+  ratio (500 trials of 200 samples have 2.5); many trials of very few samples
+  can exceed it, and the warning can then be ignored. The warning, and the
+  error for a recording too short for its window, now show the transpose for
+  each likely order: `time_series.T`, which the warning suggested, turns MNE's
+  `(epochs, channels, times)` into `(times, channels, epochs)`, which has
+  trials and signals swapped and no longer warns. `multitaper_connectivity`
+  gives neither warning for a DataArray, whose axes it orders by name. The
+  `prepare_time_series` example no longer says that MNE epochs are already in
+  this package's order.
 
 ### Performance
 

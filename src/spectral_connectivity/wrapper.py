@@ -62,6 +62,7 @@ from spectral_connectivity.connectivity import (
 )
 from spectral_connectivity.transforms import (
     Multitaper,
+    _axes_ordered_by_name,
     _is_recording_too_short,
     _transposed_layout_error,
 )
@@ -1792,6 +1793,8 @@ def multitaper_connectivity(
         )
     if time_series_data.ndim == 2:
         time_series_data = time_series_data[:, np.newaxis, :]
+    # A DataArray's axes were put in order by name (see _unwrap_xarray_input).
+    token = _axes_ordered_by_name.set(signal_metadata is not None)
     try:
         m = Multitaper(
             time_series=time_series_data,
@@ -1809,12 +1812,12 @@ def multitaper_connectivity(
         # takes 2-D too.
         if not _is_recording_too_short(error.__cause__):
             raise
-        n_time, _, n_signals = time_series_data.shape
         raise _transposed_layout_error(
-            n_time,
-            n_signals,
+            time_series_data.shape,
             "(n_time_samples, n_trials, n_signals) or (n_time_samples, n_signals)",
         ) from error.__cause__
+    finally:
+        _axes_ordered_by_name.reset(token)
     # Check the signal count and missing labels before Connectivity.from_transform
     # runs the FFT. The constructor has validated the input shape, so m.n_signals
     # is the true signal count.

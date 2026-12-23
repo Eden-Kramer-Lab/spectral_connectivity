@@ -104,6 +104,8 @@ def test_unshrunk_mean_is_the_exact_mean_for_gaussian_observations(model, n_sign
         assert np.max(truth[..., distance >= 2]) < 1e-20
 
 
+# It averages 1440 trials of 32 samples, the shape of trials read as time samples.
+@pytest.mark.filterwarnings("ignore:Your time series has only 32 time points")
 def test_multitaper_estimate_is_a_draw_around_the_expected_spectrum_version():
     """From VAR time series, the multitaper partial coherence averages to the
     exact mean (as above) around the partial coherence of the spectrum that
