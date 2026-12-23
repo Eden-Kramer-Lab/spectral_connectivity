@@ -1091,13 +1091,13 @@ def _warn_if_undeclared_one_sided(coefficients: BackendArray) -> None:
     One-sided coefficients that do not start at 0 Hz (wavelets) look like
     those, so they are not reported. One signal of one trial decides, since an
     rfft is asymmetric in each: checking every one would cost as much as a
-    coherence. It is the first with a finite, nonzero coefficient, which a
-    rejected trial, a padded window, or a dead channel does not have.
+    coherence. It is the first whose coefficients are finite and not zero, as
+    those of a rejected trial, a padded window, or a dead channel are not.
     """
     if coefficients.shape[-2] < 2 or bool(xp.any(abs(coefficients[..., 0, :].imag) > 0)):
         return
-    first_bin = to_numpy(coefficients[:, :, 0, 1, :])
-    usable = np.argwhere(np.isfinite(first_bin) & (first_bin != 0))
+    is_usable = xp.isfinite(coefficients).all(axis=(2, 3)) & (coefficients[:, :, 0, 1] != 0)
+    usable = np.argwhere(to_numpy(is_usable))
     if usable.size == 0:
         return
     window, trial, signal = usable[0]

@@ -468,7 +468,13 @@ def test_welch_segment_longer_than_the_recording_names_welch_s_settings(segment,
         "sampling_frequency=1000 Hz), so no segment fits. Use segment_duration <= 1.0 s "
         "or n_time_samples_per_segment <= 1000."
     )
+    assert excinfo.value.__cause__ is None
     assert excinfo.value.__suppress_context__
+
+
+def test_welch_too_short_and_transposed_keeps_the_layout_error():
+    with pytest.raises(ValueError, match="It looks transposed"):
+        Welch(np.zeros((3, 1, 1000)), 500, segment_duration=0.5)
 
 
 def test_short_window_without_transposed_layout_keeps_its_message():

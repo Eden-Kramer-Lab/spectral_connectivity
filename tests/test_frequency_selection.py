@@ -1214,3 +1214,11 @@ def test_morlet_validity_covers_bins_that_frequency_resolution_skips():
         connectivity_kwargs={"frequency_resolution": 4.0},  # a step of two 2 Hz bins
     )
     np.testing.assert_array_equal(psi.valid_time, every_bin)
+
+
+def test_band_reduce_rejects_an_unknown_reduction():
+    power = multitaper_connectivity(
+        np.random.default_rng(0).standard_normal((100, 3, 2)), 100, method="power"
+    )
+    with pytest.raises(ValueError, match="must be 'mean' or 'integral', got 'bogus'"):
+        frequency_band_reduce(power, {"all": (0, 50)}, frequency_reduction="bogus")

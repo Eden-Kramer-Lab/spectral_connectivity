@@ -10,6 +10,7 @@ import pytest
 
 from spectral_connectivity import Multitaper
 from spectral_connectivity.connectivity import Connectivity
+from spectral_connectivity.wrapper import fourier_connectivity
 from tests._backend_helpers import ON_GPU, to_device, to_host
 
 
@@ -440,17 +441,70 @@ def test_undeclared_rfft_output_is_reported(n_fft, dtype):
         Connectivity(coefficients, is_one_sided=True, frequencies=np.fft.rfftfreq(n_fft))
 
 
-@pytest.mark.parametrize("unusable", [0, np.nan], ids=["zero", "nan"])
-@pytest.mark.parametrize("where", [(0, 0), (0, slice(None)), (..., 0)])
+@pytest.mark.parametrize(
+    "unusable", [0, np.nan, complex(np.nan, np.nan)], ids=["zero", "nan", "complex_nan"]
+)
+@pytest.mark.parametrize(
+    "where", [(0, 0), (0, slice(None)), (..., 0), (0, 0, slice(None), 7, 0)]
+)
 def test_undeclared_rfft_is_reported_past_unusable_coefficients(unusable, where):
-    """A rejected first trial, a padded first window or a dead first signal
-    does not hide the asymmetry of the rest."""
+    """A rejected first trial, a padded first window, a dead first signal or one
+    bad bin does not hide the asymmetry of the rest."""
     coefficients = np.concatenate([_tapered_fft(np.fft.rfft, 100)] * 2)
     coefficients[where] = unusable
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         Connectivity(coefficients)
     assert sum("look one-sided" in str(w.message) for w in record) == 1
+
+
+def test_complex_signals_with_a_dead_signal_are_silent():
+    coefficients = _tapered_fft(np.fft.fft, 1000, complex_signal=True)
+    coefficients[..., 0] = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Connectivity(coefficients)
+
+
+def test_complex_signals_with_a_dead_first_trial_zero_bin_are_silent():
+    coefficients = _tapered_fft(np.fft.fft, 1000, complex_signal=True)
+    coefficients[:, 0, :, 0] = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Connectivity(coefficients)
+
+
+def test_fourier_connectivity_reports_undeclared_rfft_once():
+    """By its own warning; Connectivity does not repeat it."""
+    coefficients = _tapered_fft(np.fft.rfft, 1000)[0, :, 0]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        fourier_connectivity(coefficients, method="magnitude_squared_coherence")
+    assert len(record) == 1
+    assert "no is_one_sided flag" in str(record[0].message)
+
+
+def test_undeclared_rfft_is_reported_once_supplied_frequencies_are_discarded():
+    """New geometry discards them, and with them what they said of the bins."""
+    connectivity = Connectivity(
+        _tapered_fft(np.fft.fft, 1000), frequencies=np.fft.fftfreq(1000, 1 / 100)
+    )
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        connectivity.fourier_coefficients = _tapered_fft(np.fft.rfft, 1000)
+    assert sum("look one-sided" in str(w.message) for w in record) == 1
+
+
+@pytest.mark.parametrize("n_bins", [4, 6])
+def test_reassigning_fewer_or_more_one_sided_bins_is_refused(n_bins):
+    rng = np.random.default_rng(0)
+
+    def coefficients(n):
+        return rng.standard_normal((1, 3, 1, n, 2)) + 1j * rng.standard_normal((1, 3, 1, n, 2))
+
+    connectivity = Connectivity(coefficients(5), is_one_sided=True, frequencies=np.arange(5.0))
+    with pytest.raises(ValueError, match="Construct a new Connectivity"):
+        connectivity.fourier_coefficients = coefficients(n_bins)
 
 
 @pytest.mark.parametrize("n_fft", [1998, 1000], ids=["same_bins", "other_bins"])

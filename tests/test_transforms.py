@@ -1609,12 +1609,74 @@ def test_layout_warning_s_advice_puts_time_first(shape, advice, time_first):
     assert eval(advice, {"time_series": time_series}).shape == time_first
 
 
-@pytest.mark.parametrize("shape", [(200, 500, 3), (100, 999, 2), (100, 1, 2)])
+@pytest.mark.parametrize("shape", [(100, 999, 2), (100, 1, 2), (64, 5, 64)])
 def test_many_short_trials_are_not_warned_about(shape):
-    """Fewer than 10 trials per time sample is an ordinary epoched recording."""
+    """Fewer than 10 trials per time sample is an ordinary epoched recording,
+    and as many signals as time samples a possible one."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         Multitaper(np.ones(shape), 1000)
+
+
+_TRIALS_FIRST = np.random.default_rng(0).standard_normal((20, 200, 3))
+
+
+@pytest.mark.parametrize(
+    ("shape", "shown"),
+    [
+        ((20, 200, 3), ["transpose(1, 0, 2)"]),
+        ((20, 200, 20), ["transpose(1, 0, 2)"]),
+        ((10, 5, 100), ["transpose(2, 0, 1)", "T"]),
+        ((10, 10, 100), ["transpose(2, 0, 1)", "T"]),
+    ],
+)
+def test_layout_warning_shows_only_orders_the_lengths_allow(shape, shown):
+    """Advice for another order would put a short axis on time."""
+    with pytest.warns(UserWarning, match="Your time series has only") as record:
+        ShortTimeFourierTransform(np.zeros(shape), 1000)
+    message = str(record[0].message)
+    assert re.findall(r">>> time_series = time_series\.(.+)", message) == shown
+
+
+def test_layout_warning_covers_a_2d_array():
+    with pytest.warns(UserWarning, match=r"\(n_signals, n_time_samples\) or"):
+        multitaper_connectivity(np.zeros((10, 100)), 1000, method="power")
+
+
+@pytest.mark.parametrize("artifact_samples", ["nonfinite", np.zeros((20, 200), dtype=bool)])
+def test_layout_warning_with_artifact_samples(artifact_samples):
+    with pytest.warns(UserWarning, match="Your time series has only"):
+        Multitaper(_TRIALS_FIRST, 1000, artifact_samples=artifact_samples)
+
+
+def test_morlet_layout_warning_with_smoothing():
+    with pytest.warns(UserWarning, match="Your time series has only"):
+        MorletWavelet(
+            _TRIALS_FIRST, 1000, frequencies=[300.0], n_cycles=3, smoothing_time=0.01
+        )
+
+
+def test_morlet_that_fails_does_not_warn_first():
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="smoothing_time is longer"):
+            MorletWavelet(
+                _TRIALS_FIRST, 1000, frequencies=[300.0], n_cycles=3, smoothing_time=5
+            )
+    assert record == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_dataarray_call_does_not_silence_a_later_layout_warning(fails):
+    """The named axes vouch for one call only, also when it raises."""
+    labeled = xr.DataArray(_TRIALS_FIRST, dims=("time", "trial", "signal"))
+    if fails:
+        with pytest.raises(ValueError, match="n_tapers"):
+            multitaper_connectivity(labeled, 1000, method="power", n_tapers=0)
+    else:
+        multitaper_connectivity(labeled, 1000, method="power")
+    with pytest.warns(UserWarning, match="Your time series has only"):
+        Multitaper(_TRIALS_FIRST, 1000)
 
 
 @pytest.mark.parametrize("n_trials_and_signals", [(300, 2), (2, 40)])
