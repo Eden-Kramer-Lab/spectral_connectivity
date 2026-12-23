@@ -100,7 +100,7 @@ DEFAULT_METHODS: tuple[str, ...] = tuple(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MeasureInfo:
     """A single connectivity measure the high-level wrapper can compute.
 

@@ -165,7 +165,7 @@ _HARMONIC_F_TEST_PADDING = 4
 _LINE_FIT_MAX_CONDITION = 1e8
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class HarmonicFTestResult:
     """Thomson's harmonic F-test for a sinusoid at each frequency.
 

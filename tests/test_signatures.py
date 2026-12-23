@@ -4,6 +4,7 @@ The released positional orders below are copied from the v2.0.1 sources; a
 change to any of them would silently rebind existing positional calls.
 """
 
+import dataclasses
 import inspect
 import warnings
 
@@ -12,10 +13,14 @@ import pytest
 
 from spectral_connectivity import (
     Connectivity,
+    HarmonicFTestResult,
+    MeasureInfo,
     MorletWavelet,
     Multitaper,
+    MultivariateConnectivityResult,
     ShortTimeFourierTransform,
     SidednessWarning,
+    SurrogateTestResult,
     Welch,
     fourier_connectivity,
 )
@@ -129,6 +134,39 @@ def test_from_transform_takes_the_minimum_phase_settings_by_keyword_only():
         "minimum_phase_max_iterations",
     ]
     assert _keyword_only_names(Connectivity.from_multitaper) == []
+
+
+@pytest.mark.parametrize(
+    "result_class",
+    [SurrogateTestResult, HarmonicFTestResult, MultivariateConnectivityResult, MeasureInfo],
+    ids=lambda result_class: result_class.__name__,
+)
+def test_result_classes_take_their_fields_by_keyword_only(result_class):
+    """New in 3.0. A field can then be added anywhere without rebinding."""
+    names = [field.name for field in dataclasses.fields(result_class)]
+    assert _keyword_only_names(result_class) == names
+    with pytest.raises(TypeError, match="positional argument"):
+        result_class(*names)
+
+
+def test_results_that_hold_arrays_compare_by_identity():
+    """Field-by-field equality raised NumPy's "truth value of an array is
+    ambiguous"; the results of two identical calls are now unequal."""
+    multitaper = Multitaper(np.random.default_rng(3).standard_normal((128, 6, 4)), 128)
+    connectivity = Connectivity.from_transform(multitaper)
+    for compute in (
+        multitaper.harmonic_f_test,
+        lambda: connectivity.canonical_coherency(["a", "a", "b", "b"]),
+        lambda: connectivity.surrogate_test(
+            "magnitude_squared_coherence",
+            kind="phase_rotation",
+            n_surrogates=2,
+            random_state=0,
+        ),
+    ):
+        first, second = compute(), compute()
+        assert first == first
+        assert first != second
 
 
 def test_multitaper_positional_call_binds_the_released_parameters():

@@ -279,6 +279,10 @@ The migration guide for code written against 2.x is
   (from `minimum_phase_max_iterations` on) are keyword-only, as are both
   `minimum_phase_*` settings of `Connectivity.from_transform`. `Multitaper`'s
   13 released parameters keep their positions.
+- `SurrogateTestResult`, `HarmonicFTestResult`,
+  `MultivariateConnectivityResult`, and `MeasureInfo` take their fields by
+  keyword only, so a later release can add fields anywhere. The first three
+  hold arrays and compare by identity (`==` is `is`); compare their arrays.
 - `Connectivity.clear_cache()` releases the intermediates cached for reuse
   across measures (cross-spectral matrix, power, phase-lag moments, and the
   minimum-phase factorization with the Granger quantities derived from it) so

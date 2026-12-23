@@ -247,7 +247,7 @@ _IMAGINARY_MOMENT_PAIR_SYMMETRY = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class MultivariateConnectivityResult:
     """Component-resolved multivariate connectivity and spatial projections.
 

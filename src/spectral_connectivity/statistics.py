@@ -97,7 +97,7 @@ class JackknifeResult:
     transformation: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class SurrogateTestResult:
     """Monte Carlo surrogate test of a connectivity measure.
 

@@ -41,6 +41,11 @@ new since `v2.0.1`, so they changed directly, with no alias.
 - **`global_coherence_vectors` index channels along `signal` (extends D25)**,
   with `signal_<name>` coordinates, like the `*_filters` and `*_patterns`
   weights; the dimension was `source`. `power` keeps `source`, as D25 rules.
+- **Result classes.** `SurrogateTestResult`, `HarmonicFTestResult`,
+  `MultivariateConnectivityResult`, and `MeasureInfo` are keyword-only
+  (`kw_only=True`). The first three hold arrays and compare by identity
+  (`eq=False`), because field-by-field `==` raised NumPy's ambiguous-truth
+  error; `MeasureInfo` holds none and still compares by value.
 
 **Project planning document. Records accepted decisions and implementation status.**
 
