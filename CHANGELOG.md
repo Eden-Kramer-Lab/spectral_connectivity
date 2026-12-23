@@ -1425,9 +1425,9 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   `NaN`); the phase-locking value and pairwise phase consistency stay `NaN`
   there and say so in a `UserWarning`. The documented finite-sample ranges of
   the phase-locking and phase-lag measures are corrected.
-- `group_delay` and `delay` no longer emit NumPy 2.6's "invalid value
-  encountered in _unwrap" warning for a pair with no defined phase at any
-  frequency. The results were not affected.
+- *Unreleased:* `group_delay` and `delay` no longer emit NumPy 2.6's "invalid
+  value encountered in _unwrap" warning for a pair with no defined phase at any
+  frequency in the band. The results were not affected.
 - Group delay and delay use the exact zero-coherence significance distribution.
   In 2.x their one-sample Fisher z-scores were `NaN` for three or more
   observations (`coherence_fisher_z_transform` used its `n_obs2=0` default as a

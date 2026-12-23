@@ -5630,7 +5630,7 @@ def test_connectivity_warnings_point_at_the_caller(case):
 def test_unwrap_passes_no_undefined_phase_to_numpy(monkeypatch):
     """A series that is NaN throughout stays NaN without reaching np.unwrap,
     which warns of NaN from NumPy 2.6; the other series unwrap as if alone."""
-    phase = np.array([[np.nan] * 4, [3.0, np.nan, -3.0, -2.5]])
+    phase = np.array([[np.nan] * 4, [0.0, 2.0, np.nan, -2.5]])
     unwrap = np.unwrap
 
     def unwrap_of_defined(values, **kwargs):
@@ -5640,7 +5640,6 @@ def test_unwrap_passes_no_undefined_phase_to_numpy(monkeypatch):
     monkeypatch.setattr(np, "unwrap", unwrap_of_defined)
     unwrapped = _unwrap_across_undefined(phase)
     assert np.isnan(unwrapped[0]).all()
-    np.testing.assert_array_equal(np.isnan(unwrapped[1]), np.isnan(phase[1]))
-    np.testing.assert_allclose(
-        unwrapped[1, [0, 2, 3]], unwrap(np.array([3.0, -3.0, -2.5])), rtol=1e-15
-    )
+    # From the 2.0 before the gap, -2.5 is nearest as 2 pi - 2.5; from the
+    # first phase, 0.0, it would stay -2.5.
+    np.testing.assert_allclose(unwrapped[1], [0.0, 2.0, np.nan, 2 * np.pi - 2.5], rtol=1e-15)
