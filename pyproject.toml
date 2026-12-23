@@ -62,6 +62,9 @@ dev = [
     "nitime",
     "ruff>=0.8.0",
     "mypy>=1.11",  # PEP 695 `type` statement parsing (used by NumPy 2.x stubs)
+    # Its Windows wheel gives wrong matrix products or crashes on AVX-512 CPUs
+    # (numpy/numpy#33759); scipy-stubs would otherwise bring it in.
+    "numpy!=2.6.0rc1",
     "scipy-stubs",
     "numpydoc>=1.6",
     # The tutorial notebooks, which CI executes, plot with it.
@@ -86,6 +89,7 @@ dev = [
     "nitime",
     "ruff>=0.8.0",
     "mypy>=1.11",
+    "numpy!=2.6.0rc1",
     "scipy-stubs",
     "numpydoc>=1.6",
     # The tutorial notebooks, which CI executes, plot with it.
