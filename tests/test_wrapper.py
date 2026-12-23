@@ -4046,7 +4046,9 @@ def test_connectivity_to_xarray_shares_alternative_transform_provenance():
         method="magnitude_squared_coherence",
     )
     morlet = connectivity_to_xarray(
-        MorletWavelet(data, 64, frequencies=np.array([4.0, 8.0, 16.0])),
+        MorletWavelet(
+            data, 64, frequencies=np.array([4.0, 8.0, 16.0]), n_smoothing_frequencies=3
+        ),
         method="magnitude_squared_coherence",
     )
 
@@ -4060,7 +4062,7 @@ def test_connectivity_to_xarray_shares_alternative_transform_provenance():
     assert morlet.valid_time_frequency.dims == ("time", "frequency")
     assert morlet_parameters["edge_mode"] == "keep"
     assert morlet_parameters["smoothing_kernel"] == "boxcar"
-    assert morlet_parameters["n_smoothing_frequencies"] == 1
+    assert morlet_parameters["n_smoothing_frequencies"] == 3
 
 
 def test_connectivity_to_xarray_exposes_morlet_invalid_edges():
@@ -4480,6 +4482,23 @@ def test_global_coherence_vectors_share_the_signal_axis_of_component_weights(reg
     xr.testing.assert_identical(
         grouped.canonical_coherency_filters.signal, grouped.global_coherence_vectors.signal
     )
+
+
+def test_signal_axis_keeps_the_label_type_of_the_input():
+    """Integer channel ids stay integers, so one label selects from every axis."""
+    data = xr.DataArray(
+        np.random.default_rng(5).standard_normal((256, 6, 4)),
+        dims=("time", "trial", "channel"),
+        coords={"time": np.arange(256) / 128, "channel": [11, 12, 21, 22]},
+    )
+    result = multitaper_connectivity(
+        data,
+        method=["power", "global_coherence", "canonical_coherency"],
+        group_labels=["x", "x", "y", "y"],
+    )
+    np.testing.assert_array_equal(result.signal, data.channel)
+    assert result.signal.dtype == result.source.dtype == data.channel.dtype
+    assert result.global_coherence_vectors.sel(signal=21).notnull().any()
 
 
 def test_group_labels_can_name_a_signal_coordinate(regions):

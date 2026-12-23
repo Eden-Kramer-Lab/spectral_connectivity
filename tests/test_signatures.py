@@ -23,13 +23,25 @@ from spectral_connectivity import (
     SurrogateTestResult,
     Welch,
     fourier_connectivity,
+    list_measures,
 )
 from spectral_connectivity.minimum_phase_decomposition import minimum_phase_decomposition
 from spectral_connectivity.simulate import (
     simulate_lagged_broadband,
+    simulate_MVAR,
     simulate_shared_oscillation,
 )
-from spectral_connectivity.statistics import power_confidence_intervals
+from spectral_connectivity.statistics import (
+    adjust_for_multiple_comparisons,
+    coherence_rate_adjustment,
+    get_normal_distribution_p_values,
+    power_confidence_intervals,
+)
+from spectral_connectivity.transforms import (
+    dpss_windows,
+    prepare_time_series,
+    suggest_parameters,
+)
 from spectral_connectivity.wrapper import connectivity_to_xarray, multitaper_connectivity
 from tests._backend_helpers import to_host
 
@@ -129,11 +141,14 @@ def test_from_transform_takes_the_minimum_phase_settings_by_keyword_only():
         "expectation_type",
         "dtype",
     ]
-    assert _keyword_only_names(Connectivity.from_transform) == [
-        "minimum_phase_tolerance",
-        "minimum_phase_max_iterations",
+    settings = ["minimum_phase_tolerance", "minimum_phase_max_iterations"]
+    assert set(settings) <= set(_keyword_only_names(Connectivity.from_transform))
+    assert _positional_names(Connectivity.from_multitaper) == [
+        "multitaper_instance",
+        "expectation_type",
+        "dtype",
+        *settings,
     ]
-    assert _keyword_only_names(Connectivity.from_multitaper) == []
 
 
 @pytest.mark.parametrize(
@@ -167,6 +182,81 @@ def test_results_that_hold_arrays_compare_by_identity():
         first, second = compute(), compute()
         assert first == first
         assert first != second
+
+
+def test_measure_info_compares_by_value():
+    """It holds no arrays, unlike the results above."""
+    first, second = list_measures(), list_measures()
+    assert first[0] is not second[0]
+    assert first == second
+    assert len({*first, *second}) == len(first)
+
+
+@pytest.mark.parametrize(
+    ("function", "released"),
+    [
+        (
+            Connectivity.group_delay,
+            ["frequencies_of_interest", "frequency_resolution", "significance_threshold"],
+        ),
+        (
+            Connectivity.delay,
+            [
+                "frequencies_of_interest",
+                "frequency_resolution",
+                "significance_threshold",
+                "n_range",
+            ],
+        ),
+        (Connectivity.phase_slope_index, ["frequencies_of_interest", "frequency_resolution"]),
+        (
+            simulate_MVAR,
+            [
+                "coefficients",
+                "noise_covariance",
+                "n_time_samples",
+                "n_trials",
+                "n_burnin_samples",
+                "random_state",
+            ],
+        ),
+        (adjust_for_multiple_comparisons, ["p_values", "alpha", "method"]),
+        (get_normal_distribution_p_values, ["data", "mean", "std_deviation"]),
+        (
+            coherence_rate_adjustment,
+            [
+                "firing_rate_condition1",
+                "firing_rate_condition2",
+                "spike_power_spectrum",
+                "homogeneous_poisson_noise",
+                "dt",
+            ],
+        ),
+        (
+            dpss_windows,
+            [
+                "n_time_samples_per_window",
+                "time_halfbandwidth_product",
+                "n_tapers",
+                "is_low_bias",
+            ],
+        ),
+        (prepare_time_series, ["time_series", "axis"]),
+        # The third was desired_freq_resolution, still accepted by keyword.
+        (
+            suggest_parameters,
+            [
+                "sampling_frequency",
+                "signal_duration",
+                "frequency_resolution",
+                "desired_n_tapers",
+            ],
+        ),
+    ],
+    ids=lambda value: getattr(value, "__qualname__", ""),
+)
+def test_other_functions_keep_their_released_positional_order(function, released):
+    assert _positional_names(function)[: len(released)] == released
 
 
 def test_multitaper_positional_call_binds_the_released_parameters():
