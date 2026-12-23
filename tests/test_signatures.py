@@ -4,6 +4,7 @@ The released positional orders below are copied from the v2.0.1 sources; a
 change to any of them would silently rebind existing positional calls.
 """
 
+import dataclasses
 import inspect
 import warnings
 
@@ -12,19 +13,35 @@ import pytest
 
 from spectral_connectivity import (
     Connectivity,
+    HarmonicFTestResult,
+    MeasureInfo,
     MorletWavelet,
     Multitaper,
+    MultivariateConnectivityResult,
     ShortTimeFourierTransform,
     SidednessWarning,
+    SurrogateTestResult,
     Welch,
     fourier_connectivity,
+    list_measures,
 )
 from spectral_connectivity.minimum_phase_decomposition import minimum_phase_decomposition
 from spectral_connectivity.simulate import (
     simulate_lagged_broadband,
+    simulate_MVAR,
     simulate_shared_oscillation,
 )
-from spectral_connectivity.statistics import power_confidence_intervals
+from spectral_connectivity.statistics import (
+    adjust_for_multiple_comparisons,
+    coherence_rate_adjustment,
+    get_normal_distribution_p_values,
+    power_confidence_intervals,
+)
+from spectral_connectivity.transforms import (
+    dpss_windows,
+    prepare_time_series,
+    suggest_parameters,
+)
 from spectral_connectivity.wrapper import connectivity_to_xarray, multitaper_connectivity
 from tests._backend_helpers import to_host
 
@@ -51,7 +68,7 @@ def _keyword_only_names(function):
 
 
 def test_multitaper_keeps_its_released_positional_order():
-    assert _positional_names(Multitaper)[:13] == [
+    assert _positional_names(Multitaper) == [
         "time_series",
         "sampling_frequency",
         "time_halfbandwidth_product",
@@ -66,6 +83,180 @@ def test_multitaper_keeps_its_released_positional_order():
         "n_time_samples_per_step",
         "is_low_bias",
     ]
+    assert {"fft_workers", "taper_weighting", "artifact_samples", "line_frequencies"} <= set(
+        _keyword_only_names(Multitaper)
+    )
+    with pytest.raises(TypeError, match="positional argument"):
+        Multitaper(
+            np.zeros((100, 1, 2)),
+            100,
+            3,
+            None,
+            None,
+            None,
+            None,
+            None,
+            0,
+            None,
+            None,
+            None,
+            True,
+            2,
+        )
+
+
+def test_connectivity_takes_only_the_released_number_of_positional_arguments():
+    """2.0.1 took six, the last two being blocks and dtype. dtype is fifth now,
+    and minimum_phase_tolerance stays sixth so that a released six-argument
+    call reaches the message about blocks
+    (test_blocks_in_its_released_position_is_rejected_with_its_own_message)."""
+    assert _positional_names(Connectivity) == [
+        "fourier_coefficients",
+        "expectation_type",
+        "frequencies",
+        "time",
+        "dtype",
+        "minimum_phase_tolerance",
+    ]
+    assert {
+        "minimum_phase_max_iterations",
+        "is_one_sided",
+        "observation_weights",
+        "observations_are_independent",
+        "time_bins_are_independent",
+        "time_bins_are_disjoint",
+        "half_bandwidth",
+        "is_exact_spectrum",
+    } <= set(_keyword_only_names(Connectivity))
+    coefficients = np.ones((1, 3, 2, 8, 2), dtype=complex)
+    with pytest.raises(TypeError, match="positional argument"):
+        Connectivity(coefficients, "trials_tapers", None, None, complex, 1e-8, 500)
+
+
+def test_from_transform_takes_the_minimum_phase_settings_by_keyword_only():
+    """New in 3.0, so its signature is set directly; its deprecated 2.x name
+    keeps taking them by position."""
+    assert _positional_names(Connectivity.from_transform) == [
+        "transform",
+        "expectation_type",
+        "dtype",
+    ]
+    settings = ["minimum_phase_tolerance", "minimum_phase_max_iterations"]
+    assert set(settings) <= set(_keyword_only_names(Connectivity.from_transform))
+    assert _positional_names(Connectivity.from_multitaper) == [
+        "multitaper_instance",
+        "expectation_type",
+        "dtype",
+        *settings,
+    ]
+
+
+@pytest.mark.parametrize(
+    "result_class",
+    [SurrogateTestResult, HarmonicFTestResult, MultivariateConnectivityResult, MeasureInfo],
+    ids=lambda result_class: result_class.__name__,
+)
+def test_result_classes_take_their_fields_by_keyword_only(result_class):
+    """New in 3.0. A field can then be added anywhere without rebinding."""
+    names = [field.name for field in dataclasses.fields(result_class)]
+    assert _keyword_only_names(result_class) == names
+    with pytest.raises(TypeError, match="positional argument"):
+        result_class(*names)
+
+
+def test_results_that_hold_arrays_compare_by_identity():
+    """Field-by-field equality raised NumPy's "truth value of an array is
+    ambiguous"; the results of two identical calls are now unequal."""
+    multitaper = Multitaper(np.random.default_rng(3).standard_normal((128, 6, 4)), 128)
+    connectivity = Connectivity.from_transform(multitaper)
+    for compute in (
+        multitaper.harmonic_f_test,
+        lambda: connectivity.canonical_coherency(["a", "a", "b", "b"]),
+        lambda: connectivity.surrogate_test(
+            "magnitude_squared_coherence",
+            kind="phase_rotation",
+            n_surrogates=2,
+            random_state=0,
+        ),
+    ):
+        first, second = compute(), compute()
+        assert first == first
+        assert first != second
+
+
+def test_measure_info_compares_by_value():
+    """It holds no arrays, unlike the results above."""
+    first, second = list_measures(), list_measures()
+    assert first[0] is not second[0]
+    assert first == second
+    assert len({*first, *second}) == len(first)
+
+
+@pytest.mark.parametrize(
+    ("function", "released"),
+    [
+        (
+            Connectivity.group_delay,
+            ["frequencies_of_interest", "frequency_resolution", "significance_threshold"],
+        ),
+        (
+            Connectivity.delay,
+            [
+                "frequencies_of_interest",
+                "frequency_resolution",
+                "significance_threshold",
+                "n_range",
+            ],
+        ),
+        (Connectivity.phase_slope_index, ["frequencies_of_interest", "frequency_resolution"]),
+        (
+            simulate_MVAR,
+            [
+                "coefficients",
+                "noise_covariance",
+                "n_time_samples",
+                "n_trials",
+                "n_burnin_samples",
+                "random_state",
+            ],
+        ),
+        (adjust_for_multiple_comparisons, ["p_values", "alpha", "method"]),
+        (get_normal_distribution_p_values, ["data", "mean", "std_deviation"]),
+        (
+            coherence_rate_adjustment,
+            [
+                "firing_rate_condition1",
+                "firing_rate_condition2",
+                "spike_power_spectrum",
+                "homogeneous_poisson_noise",
+                "dt",
+            ],
+        ),
+        (
+            dpss_windows,
+            [
+                "n_time_samples_per_window",
+                "time_halfbandwidth_product",
+                "n_tapers",
+                "is_low_bias",
+            ],
+        ),
+        (prepare_time_series, ["time_series", "axis"]),
+        # The third was desired_freq_resolution, still accepted by keyword.
+        (
+            suggest_parameters,
+            [
+                "sampling_frequency",
+                "signal_duration",
+                "frequency_resolution",
+                "desired_n_tapers",
+            ],
+        ),
+    ],
+    ids=lambda value: getattr(value, "__qualname__", ""),
+)
+def test_other_functions_keep_their_released_positional_order(function, released):
+    assert _positional_names(function)[: len(released)] == released
 
 
 def test_multitaper_positional_call_binds_the_released_parameters():

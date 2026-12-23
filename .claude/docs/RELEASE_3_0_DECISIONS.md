@@ -23,6 +23,30 @@ Common wrapper settings remain explicit, flat keywords.
 The original proposal was reviewed against `master` at `0682eae` and the released
 `v2.0.1` tag on 2026-09-27.
 
+**Status, 2026-12-22: names and signatures settled before the 3.0 tag.** All were
+new since `v2.0.1`, so they changed directly, with no alias.
+
+- **Keyword-only settings (extends D11).** `Multitaper` after `is_low_bias`
+  (its 13 released parameters stay positional), `Connectivity` after
+  `minimum_phase_tolerance`, and `Connectivity.from_transform` after `dtype`.
+  2.0.1's `Connectivity` took six positional arguments, the last two being
+  `blocks` and `dtype`; `minimum_phase_tolerance` stays sixth only so that such
+  a call reaches the message about `blocks`. `from_multitaper` is unchanged.
+- **`MorletWavelet(n_smoothing_frequencies=...)`**, its attribute and its
+  `transform_parameters_json` key: was `smoothing_frequency`, which read as a
+  value in Hz but counts frequency bins.
+- **`statistics.coherence_significance_p_value`**: was
+  `coherence_significance_pvalue`, the only `pvalue` beside `p_value`,
+  `fwer_p_value`, and `get_normal_distribution_p_values`.
+- **`global_coherence_vectors` index channels along `signal` (extends D25)**,
+  with `signal_<name>` coordinates, like the `*_filters` and `*_patterns`
+  weights; the dimension was `source`. `power` keeps `source`, as D25 rules.
+- **Result classes.** `SurrogateTestResult`, `HarmonicFTestResult`,
+  `MultivariateConnectivityResult`, and `MeasureInfo` are keyword-only
+  (`kw_only=True`). The first three hold arrays and compare by identity
+  (`eq=False`), because field-by-field `==` raised NumPy's ambiguous-truth
+  error; `MeasureInfo` holds none and still compares by value.
+
 **Project planning document. Records accepted decisions and implementation status.**
 
 ## Recommendation

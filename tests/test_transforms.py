@@ -163,14 +163,14 @@ def test_morlet_observations_are_independent_only_for_one_sample_neighborhoods()
         smoothing_time=0.5,
         smoothing_step=1.0,
     )
-    assert one_sample._smoothing_samples * one_sample.smoothing_frequency == 1
+    assert one_sample._smoothing_samples * one_sample.n_smoothing_frequencies == 1
     assert one_sample.observations_are_independent is True
     time_smoothed = MorletWavelet(
         data, 128, frequencies=frequencies, n_cycles=3, smoothing_time=0.5
     )
     assert time_smoothed.observations_are_independent is False
     frequency_smoothed = MorletWavelet(
-        data, 128, frequencies=frequencies, n_cycles=3, smoothing_frequency=3
+        data, 128, frequencies=frequencies, n_cycles=3, n_smoothing_frequencies=3
     )
     assert frequency_smoothed.observations_are_independent is False
 
@@ -1908,7 +1908,7 @@ def test_morlet_short_smoothing_window_does_not_warn_with_multiple_trials():
                 500.0,
                 frequencies=[4.0, 8.0, 16.0, 32.0],
                 smoothing_time=0.5,
-                smoothing_frequency=3,
+                n_smoothing_frequencies=3,
                 smoothing_kernel="hann",
                 padding_mode="reflect",
                 edge_mode="nan",
@@ -1984,7 +1984,7 @@ def test_morlet_edge_mask_nan_and_trim_contracts():
         frequencies=frequencies,
         n_cycles=5,
         smoothing_time=0.25,
-        smoothing_frequency=3,
+        n_smoothing_frequencies=3,
         edge_mode="keep",
     )
     masked = MorletWavelet(
@@ -1993,7 +1993,7 @@ def test_morlet_edge_mask_nan_and_trim_contracts():
         frequencies=frequencies,
         n_cycles=5,
         smoothing_time=0.25,
-        smoothing_frequency=3,
+        n_smoothing_frequencies=3,
         edge_mode="nan",
     )
     trimmed = MorletWavelet(
@@ -2116,7 +2116,7 @@ def test_morlet_frequency_smoothing_is_local_cross_spectral_average():
         64,
         frequencies=frequencies,
         n_cycles=3,
-        smoothing_frequency=3,
+        n_smoothing_frequencies=3,
         smoothing_kernel="boxcar",
     )
     raw_coefficients = to_host(raw.fft())[:, :, 0]
@@ -2140,7 +2140,7 @@ def test_morlet_hann_frequency_smoothing_weights_the_cross_spectral_average():
         64,
         frequencies=frequencies,
         n_cycles=3,
-        smoothing_frequency=5,
+        n_smoothing_frequencies=5,
         smoothing_kernel="hann",
     )
     raw_coefficients = to_host(raw.fft())[:, :, 0]  # (time, trial, frequency, signal)
@@ -2255,7 +2255,7 @@ def test_morlet_weights_apply_to_global_and_legacy_canonical_coherence():
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"smoothing_frequency": 2}, "positive odd integer"),
+        ({"n_smoothing_frequencies": 2}, "positive odd integer"),
         ({"smoothing_kernel": "triangle"}, "boxcar.*hann"),
         ({"padding_mode": "wrap"}, "constant.*reflect.*edge"),
         ({"edge_mode": "drop"}, "keep.*nan.*trim"),

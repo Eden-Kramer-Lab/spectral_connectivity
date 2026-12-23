@@ -100,7 +100,7 @@ DEFAULT_METHODS: tuple[str, ...] = tuple(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MeasureInfo:
     """A single connectivity measure the high-level wrapper can compute.
 
@@ -1620,8 +1620,9 @@ def multitaper_connectivity(
     ``units``, and ``"(<units>)^2"`` once integrated over a band). Power and
     cross-spectral density omit ``units`` when input units are unknown. Non-index
     coordinates on an input DataArray's signal dimension (e.g. ``region``) are
-    carried as ``source_<name>``/``target_<name>`` with their attrs unchanged,
-    so those attrs must be NetCDF-serializable to save the result.
+    carried as ``source_<name>``/``target_<name>`` (``signal_<name>`` on a
+    ``signal`` axis) with their attrs unchanged, so those attrs must be
+    NetCDF-serializable to save the result.
 
     Each measure variable also records how to read it, from the same record
     :func:`list_measures` returns: ``interpretation``, ``sign_convention``
@@ -1638,7 +1639,8 @@ def multitaper_connectivity(
 
     ``power`` has a ``source`` axis, the one it shares with the pairwise
     measures in a Dataset; component filters and patterns index channels
-    along ``signal`` because they cover both sides of a connection. Use
+    along ``signal`` because they cover both sides of a connection, and
+    ``global_coherence_vectors`` because they have no sides. Use
     ``power.rename(source="signal")`` for a standalone channel axis.
 
     Real-valued results write with any NetCDF engine (booleans are stored as
