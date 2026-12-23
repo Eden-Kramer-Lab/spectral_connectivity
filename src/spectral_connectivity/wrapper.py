@@ -592,6 +592,7 @@ def _check_measure_settings(
     transform_settings_hint: str,
     frequency_decimation: int = 1,
     frequency_bands: Mapping[str, tuple[float, float]] | None = None,
+    frequency_reduction: Literal["mean", "integral"] = "mean",
 ) -> None:
     """Reject a measure setting before any spectral work.
 
@@ -619,6 +620,7 @@ def _check_measure_settings(
         settings,
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     measure_settings = {key: value for key, value in settings.items() if key != "group_labels"}
     if (
@@ -728,7 +730,8 @@ def connectivity_to_xarray(
         Reduce the selected bins into named bands, as in
         :func:`multitaper_connectivity`.
     frequency_reduction : {"mean", "integral"}, default="mean"
-        Band reduction, as in :func:`multitaper_connectivity`.
+        Band reduction, as in :func:`multitaper_connectivity`; ``"integral"``
+        needs ``frequency_bands``.
     connectivity_kwargs : mapping, optional
         Settings for the measure, e.g. ``{"pairs": [(0, 1)]}`` for
         ``subset_pairwise_spectral_granger_prediction`` or
@@ -809,6 +812,7 @@ def connectivity_to_xarray(
         ),
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     group_labels, measure_settings = _resolve_group_labels(
         methods, measure_settings, group_labels
@@ -1501,7 +1505,8 @@ def multitaper_connectivity(
         band values). Requesting ``frequency_bands`` or ``frequency_decimation``
         with only those two measures raises ``ValueError``.
     frequency_reduction : {"mean", "integral"}, default="mean"
-        Band reduction. Integration is restricted to ``power`` and
+        Band reduction; ``"integral"`` without ``frequency_bands`` raises
+        ``ValueError``. Integration is restricted to ``power`` and
         ``cross_spectral_density``, where it yields band power/covariance;
         adjacent band integrals add up to their union without counting a
         shared edge bin twice (see :func:`frequency_band_reduce`). A band
@@ -1750,6 +1755,7 @@ def multitaper_connectivity(
         ),
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     group_labels, connectivity_kwargs = _resolve_group_labels(
         method, connectivity_kwargs, group_labels
@@ -2148,7 +2154,8 @@ def fourier_connectivity(
         and :func:`multitaper_connectivity` for ``phase_slope_index`` and
         ``group_delay``.
     frequency_reduction : {"mean", "integral"}, default="mean"
-        Within-band reduction used with ``frequency_bands``.
+        Within-band reduction used with ``frequency_bands``, which
+        ``"integral"`` needs.
     time_dim, trial_dim, taper_dim, frequency_dim, signal_dim : hashable, optional
         DataArray dimension names for each axis role, when they cannot be
         inferred from common names.
@@ -2237,6 +2244,7 @@ def fourier_connectivity(
         transform_settings_hint="set it on the transform that produced fourier_coefficients",
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     group_labels, connectivity_kwargs = _resolve_group_labels(
         methods, connectivity_kwargs, group_labels

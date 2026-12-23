@@ -1783,6 +1783,11 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   list) raises a `TypeError` naming `n_tapers` and the integer it takes,
   where it raised NumPy's `ufunc 'isfinite'` error. A NumPy integer or a 0-d
   array is still accepted, and `n_tapers=True` keeps its `ValueError`.
+- *Unreleased:* `multitaper_connectivity`, `fourier_connectivity`, and
+  `connectivity_to_xarray` check `frequency_reduction` before computing
+  anything. Without `frequency_bands` they accepted any value, and
+  `frequency_reduction="integral"` returned the density unintegrated; it now
+  raises a `ValueError` asking for `frequency_bands`.
 
 ### Performance
 

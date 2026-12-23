@@ -141,6 +141,13 @@ _BAND_VALUE_DESCRIPTIONS = {
 }
 
 
+def _validate_frequency_reduction(frequency_reduction: Any) -> None:
+    """Raise ``ValueError`` unless it names a band reduction."""
+    if frequency_reduction not in ("mean", "integral"):
+        msg = f"frequency_reduction must be 'mean' or 'integral', got {frequency_reduction!r}."
+        raise ValueError(msg)
+
+
 def _reduce_frequency_bands(
     result: xr.DataArray | xr.Dataset,
     frequency_bands: Mapping[str, tuple[float, float]],
@@ -164,9 +171,7 @@ def _reduce_frequency_bands(
     if "frequency" not in result.dims:
         msg = "result must have a 'frequency' dimension."
         raise ValueError(msg)
-    if frequency_reduction not in {"mean", "integral"}:
-        msg = "frequency_reduction must be either 'mean' or 'integral'."
-        raise ValueError(msg)
+    _validate_frequency_reduction(frequency_reduction)
     if not isinstance(frequency_bands, Mapping) or len(frequency_bands) == 0:  # type: ignore[redundant-expr]  # user input
         msg = "frequency_bands must be a non-empty mapping of names to bounds."
         raise ValueError(msg)
@@ -412,6 +417,7 @@ def _check_frequency_operations(
     *,
     frequency_decimation: int,
     frequency_bands: Mapping[str, tuple[float, float]] | None,
+    frequency_reduction: Literal["mean", "integral"],
 ) -> None:
     """Reject the wrappers' frequency operations a request cannot honor.
 
@@ -422,7 +428,8 @@ def _check_frequency_operations(
     ``group_delay`` have already reduced theirs over ``frequency_range``, so
     those variables are left as computed, never reduced a second time. A
     request in which every measure is frequency-reduced would be left entirely
-    unchanged, so it is refused.
+    unchanged, so it is refused. So is ``frequency_reduction="integral"``
+    without ``frequency_bands``, which would return the density unintegrated.
     """
     if "frequency_range" in connectivity_kwargs:
         msg = (
@@ -434,6 +441,16 @@ def _check_frequency_operations(
         raise ValueError(msg)
     if not is_positive_integer(frequency_decimation):
         msg = "frequency_decimation must be a positive integer."
+        raise ValueError(msg)
+    _validate_frequency_reduction(frequency_reduction)
+    if frequency_reduction == "integral" and frequency_bands is None:
+        msg = (
+            "frequency_reduction='integral' needs frequency_bands, the bands to "
+            "integrate over: without them the result would be the density at each "
+            "frequency, not integrated. Pass e.g. "
+            "frequency_bands={'alpha': (8, 12)}, or drop frequency_reduction for "
+            "the density."
+        )
         raise ValueError(msg)
     if (frequency_bands is not None or frequency_decimation != 1) and all(
         _reduces_frequency(method) for method in methods
