@@ -148,7 +148,7 @@ def test_global_coherence_warns_once_at_the_call(connectivity):
     assert "labelled by Connectivity.frequencies" in message
     assert "labelled by all_frequencies" in message
     assert "drop indexing from the end of the axis" in message
-    assert "honours expectation_type; the default is unchanged" in message
+    assert "Values are now fractions of the total power" in message
     assert "removed in 3.2" in message
     assert "migration.html" in message
     assert (

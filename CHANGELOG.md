@@ -599,8 +599,8 @@ The migration guide for code written against 2.x is
   `all_frequencies`. For a real signal the negative bins repeat the
   non-negative ones (the same values, conjugated vectors), so code that sliced
   `[..., :len(conn.frequencies), :]` gets the same bins (their values are now
-  fractions of the total power; see the migration guide). Until 3.2 a call on two-sided coefficients emits a
-  `SidednessWarning` once per session. `multitaper_connectivity` and
+  fractions of the total power; see the migration guide). Until 3.2 a call on
+  two-sided coefficients emits a `SidednessWarning` once per session. `multitaper_connectivity` and
   `connectivity_to_xarray`, which raised `ValueError` for this measure in 2.x,
   return the same bins and do not warn. Since the negative
   bins are no longer decomposed, NaN or Inf coefficients confined to them no
@@ -1417,6 +1417,9 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   (`power` returns float32 for complex64 Fourier coefficients passed directly
   to `Connectivity`, as in 2.x; `Multitaper` uses float64 tapers, so its
   coefficients and power are double precision whatever the input dtype.)
+- `coherency`, `coherence_magnitude` (now `magnitude_squared_coherence`),
+  `coherence_phase`, and `imaginary_coherence` are `NaN`, with a `UserWarning`,
+  for a pair with a dead channel, where they are undefined (2.x: 0).
 - On a pair with a dead channel, `debiased_squared_phase_lag_index` is 0
   (2.x: `-1/(n-1)`) and `debiased_squared_weighted_phase_lag_index` is 0 (2.x:
   `NaN`); the phase-locking value and pairwise phase consistency stay `NaN`

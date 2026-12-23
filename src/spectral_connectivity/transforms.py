@@ -5274,7 +5274,7 @@ class VARSpectrum:
     gives the model's population connectivity, with no estimation error, for
     a fitted or a simulated model, and
     :func:`~spectral_connectivity.wrapper.connectivity_to_xarray` labels one
-    measure of it per call (:func:`~spectral_connectivity.multitaper_connectivity`
+    or more measures of it (:func:`~spectral_connectivity.multitaper_connectivity`
     estimates from a time series and does not take a transform). Fitting is
     left to other packages (see Examples).
 
