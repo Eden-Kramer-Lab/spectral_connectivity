@@ -322,6 +322,14 @@ jobs:
             echo "" >> release_notes.md
             echo "See [CHANGELOG.md](CHANGELOG.md) for details." >> release_notes.md
           fi
+          # GitHub rejects a release body over 125,000 characters, and this job
+          # runs after PyPI has published: use the section's introduction (up to
+          # its first subheading) and link to the rest.
+          if [ "$(LC_ALL=C.UTF-8 wc -m < release_notes.md)" -gt 120000 ]; then
+            sed '/^### /,$d' release_notes.md > introduction.md
+            mv introduction.md release_notes.md
+            echo "All changes: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/CHANGELOG.md)" >> release_notes.md
+          fi
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

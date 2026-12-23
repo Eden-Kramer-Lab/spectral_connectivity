@@ -73,7 +73,8 @@ hand — that bypasses the tests, attestations, and approval gate below.
 To cut a release:
 
 1. Update `CHANGELOG.md`: move the `[Unreleased]` entries under a new
-   `## [X.Y.Z] - YYYY-MM-DD` heading, and commit it.
+   `## [X.Y.Z] - YYYY-MM-DD` heading. Set `version` and `date-released` in
+   `CITATION.cff` to match. Commit both.
 2. If the release changes GPU code or dependencies, record a passing
    `SPECTRAL_CONNECTIVITY_ENABLE_GPU=true uv run --extra gpu pytest -m gpu` run
    from a CUDA machine in the release PR.
@@ -93,7 +94,9 @@ To cut a release:
    - generates build-provenance attestations for the artifacts;
    - pauses at the protected `pypi` environment. An authorized maintainer
      approves it from the workflow run page; the artifacts then publish to PyPI
-     (with attestations) and a GitHub Release is created from the changelog.
+     (with attestations) and a GitHub Release is created from the changelog (from
+     the section's introduction and a link where the section is longer than
+     GitHub allows).
 
    If the automated publish fails, fix the workflow (or the PyPI
    trusted-publisher or environment settings) and re-run it; a manual upload
