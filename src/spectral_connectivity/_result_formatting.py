@@ -237,7 +237,12 @@ def _connectivity_result_to_xarray(
     signal_coordinates.update(target_extras)
     measure_attrs = {
         **attrs,
-        **_measure_attrs(method, None if signal_metadata is None else signal_metadata.units),
+        **_measure_attrs(
+            method,
+            None if signal_metadata is None else signal_metadata.units,
+            scale_as_given=connectivity.is_one_sided
+            and shared_attrs.get("transform") == "external_fourier",
+        ),
     }
 
     if output_kind in {"pairwise", "power"}:

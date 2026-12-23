@@ -1049,6 +1049,35 @@ the multitaper step and use `fourier_connectivity`. NumPy inputs may use the
 
 ```
 
+Normalized measures such as coherence do not depend on the coefficients'
+scale; `power` and `cross_spectral_density` have it. One-sided coefficients
+(`np.fft.rfft` output, wavelets) are used as given, without doubling, and need
+their `frequencies`. For a one-sided power spectral density divide the FFT by
+`sqrt(sampling_frequency)`, use a unit-energy window (here none, so
+`1 / sqrt(n)`), and multiply every bin except 0 Hz and, for an even FFT
+length, Nyquist by `sqrt(2)`. Without that last factor the band power below
+would be half as large:
+
+```python
+>>> n = time_series.shape[0]
+>>> rfft = np.fft.rfft(time_series, axis=0) / np.sqrt(500 * n)
+>>> rfft[1 : (n + 1) // 2] *= np.sqrt(2)
+>>> one_sided = fourier_connectivity(
+...     rfft.transpose(1, 0, 2), np.fft.rfftfreq(n, 1 / 500), method="power"
+... )
+>>> two_sided = fourier_connectivity(
+...     np.fft.fft(time_series, axis=0).transpose(1, 0, 2) / np.sqrt(500 * n),
+...     np.fft.fftfreq(n, 1 / 500),
+...     method="power",
+... )
+>>> bool(np.allclose(one_sided, two_sided))
+True
+
+```
+
+The result cannot know whether one-sided coefficients were scaled this way, so
+its `interpretation` says that the power has the scale they were given.
+
 ## Plug in your own transform
 
 `Connectivity.from_transform` accepts any object that satisfies the
@@ -1292,7 +1321,9 @@ spelling, while the returned `frequency` coordinate otherwise keeps the
 supplied attrs as given.
 Whether external coefficients were one-sided is an input setting, recorded as
 `is_one_sided` in `transform_parameters_json`; it does not describe the
-returned frequency grid. A labeled or explicitly declared trial axis, or the
+returned frequency grid. The `power` and `cross_spectral_density` of one-sided
+ones have the coefficients' scale, which their `long_name` and
+`interpretation` say in place of `list_measures()`' description of a density. A labeled or explicitly declared trial axis, or the
 trial axis of a 4-D/5-D NumPy array, supplies `n_trials`, while an arbitrary
 observation axis supplies only the raw observation count.
 Unambiguous scalar recording coordinates such as `subject`/`session` keep

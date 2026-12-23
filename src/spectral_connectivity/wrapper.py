@@ -2073,6 +2073,17 @@ def fourier_connectivity(
     ``"trials_tapers"``; use :class:`Connectivity` directly for expectations
     that retain trial/taper axes or average over time.
 
+    ``power`` and ``cross_spectral_density`` have the scale of the coefficients;
+    normalized measures such as coherence do not depend on it. For a power
+    spectral density divide ``fft(window * x)`` by ``sqrt(sampling_frequency)``,
+    with a unit-energy window (``sum(window**2) == 1``; ``1 / sqrt(n)`` for none).
+    Two-sided coefficients are then folded into the one-sided density. One-sided
+    coefficients are used as given, without doubling, so for a one-sided density
+    multiply every bin except 0 Hz and, for an even FFT length, the last
+    (Nyquist) by ``sqrt(2)``; unscaled, those bins have half the power that the
+    full FFT of the same data gives. Their results' ``interpretation`` says that
+    the scale is that of the coefficients.
+
     Parameters
     ----------
     fourier_coefficients : array or xarray.DataArray

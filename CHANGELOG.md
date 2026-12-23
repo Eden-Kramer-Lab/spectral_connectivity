@@ -1822,6 +1822,15 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   coefficients have a complex first bin and do not warn; neither do wavelet
   coefficients, which nothing tells from those. Pass `is_one_sided=True` with
   `frequencies`, or `is_one_sided=False` to silence the warning.
+- *Unreleased:* `power` and `cross_spectral_density` of one-sided coefficients
+  given to `fourier_connectivity` no longer claim to be a one-sided power
+  spectral density: their `long_name` and `interpretation` say that the scale
+  is that of the coefficients, which are used as given. Plain `np.fft.rfft`
+  output gives half the power of the full FFT of the same data between 0 Hz
+  and Nyquist (an integral of 0.50 against 0.99 for unit-variance noise); the
+  values are unchanged, and the docstring and the cookbook give the scaling a
+  density needs (`sqrt(2)` at those bins). The labels of `MorletWavelet` and
+  the other transforms, whose coefficients are scaled, are unchanged.
 
 ### Performance
 
