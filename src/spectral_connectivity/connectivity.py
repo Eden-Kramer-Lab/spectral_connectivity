@@ -3356,6 +3356,8 @@ class Connectivity:
             _band_reducer,
             _check_bands_of_delay,
             _frequency_reduced_message,
+            _may_be_fft_bins,
+            _refuse_bands_in_the_last_cell,
             _requests_two_sided_density,
         )
         from spectral_connectivity._measure_registry import (
@@ -3428,34 +3430,20 @@ class Connectivity:
             nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-        if is_integral and self._is_one_sided and self._nyquist_frequency is None:
-            # The bands are valid here.
-            grid = self.frequencies
-            last_cell = float(grid[-2] + grid[-1]) / 2 if len(grid) > 1 else -np.inf
-            # A bound within rounding of the cell's edge takes none of the
-            # cell: the allowance that places a bin on a band's bound.
-            allowance = 1e-6 * float(grid[-1] - grid[-2]) if len(grid) > 1 else 0.0
-            reaching = [
-                name
-                for name, (_, high) in zip(frequency_bands, reducer.bounds, strict=True)
-                if high > last_cell + allowance
-            ]
-            if reaching:
-                msg = (
-                    f"frequency_reduction='integral' cannot integrate "
-                    f"band{'s' if len(reaching) > 1 else ''} "
-                    f"{', '.join(repr(name) for name in reaching)} of one-sided "
-                    f"coefficients: the band reaches the cell of the last frequency "
-                    f"bin ({float(grid[-1])!r}), above {last_cell!r}. That bin is the "
-                    "Nyquist bin, whose cell the integral folds, for an even FFT "
-                    "length, and an ordinary bin for an odd one, so the cell holds "
-                    "twice the band power in one case that it holds in the other, "
-                    "and one-sided coefficients passed directly record neither "
-                    "their FFT length nor a sampling rate. Pass the two-sided "
-                    "coefficients (np.fft.fft, with frequencies from "
-                    f"np.fft.fftfreq), or end the band at or below {last_cell!r}."
-                )
-                raise ValueError(msg)
+        if (
+            is_integral
+            and self._is_one_sided
+            and self._nyquist_frequency is None
+            and _may_be_fft_bins(self.frequencies)
+        ):
+            # The bands are valid here, on a grid of at least two bins.
+            _refuse_bands_in_the_last_cell(
+                self.frequencies,
+                dict(zip(frequency_bands, reducer.bounds, strict=True)),
+                source="one-sided coefficients record",
+                remedy="Pass the two-sided coefficients (np.fft.fft, with "
+                "frequencies from np.fft.fftfreq)",
+            )
         return reducer
 
     def _frequency_axis(self, method: str, ndim: int) -> int | None:
@@ -4066,6 +4054,12 @@ class Connectivity:
                 bias_corrected=np.maximum(result.bias_corrected, 0.0),
                 confidence_interval=(np.maximum(lower, 0.0), np.maximum(upper, 0.0)),
             )
+        elif resolved_transformation == "fisher_squared":
+            # Its back-transform has clamped the bounds at 0 already. The upper
+            # bound of a positive estimate is 0 only if the whole interval lay
+            # at or below 0 on the transformed scale.
+            upper = result.confidence_interval[1]
+            n_collapsed = int(np.count_nonzero((upper == 0.0) & (result.estimate > 0.0)))
         else:
             n_collapsed = 0
         if interval_center == "bias_corrected":

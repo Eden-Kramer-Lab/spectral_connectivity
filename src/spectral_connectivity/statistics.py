@@ -546,7 +546,9 @@ def jackknife_confidence_interval(
         per-frequency intervals or band maxima: see :meth:`Connectivity.jackknife`.
         No measure is known here, so the bounds are not clipped into a value
         range: a bias-corrected interval of a nonnegative measure can lie
-        below 0 (``Connectivity.jackknife`` clips it).
+        below 0 (``Connectivity.jackknife`` clips it). Only
+        ``"fisher_squared"`` keeps its bounds in ``[0, 1]``, so there an
+        interval wholly below 0 is ``[0, 0]``, without a warning.
     replicate_is_valid : array of bool, optional
         Which replicates count in each element: an array that broadcasts
         against ``replicates``, ``False`` where a replicate left out a
@@ -659,8 +661,11 @@ def jackknife_confidence_interval(
         interval_center=interval_center,
         replicate_is_valid=replicate_is_valid,
         describe_too_few=lambda n_too_few, n_elements, threshold: (
-            f"jackknife_confidence_interval: {n_too_few} of {n_elements} elements "
-            f"have fewer than {threshold} replicates that replicate_is_valid counts"
+            # Each entry of the mask's count stands for as many elements.
+            f"jackknife_confidence_interval: "
+            f"{n_too_few * (estimate_array.size // n_elements)} of "
+            f"{estimate_array.size} elements have fewer than {threshold} "
+            "replicates that replicate_is_valid counts"
         ),
     )
 

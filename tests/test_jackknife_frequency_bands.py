@@ -25,6 +25,7 @@ from spectral_connectivity import (
     list_measures,
     multitaper_connectivity,
 )
+from spectral_connectivity._frequency_bands import _may_be_fft_bins
 from spectral_connectivity.connectivity import _select_measure_frequencies
 from spectral_connectivity.simulate import simulate_MVAR
 from spectral_connectivity.statistics import JackknifeResult, jackknife_confidence_interval
@@ -1752,6 +1753,31 @@ def test_a_bias_corrected_interval_stays_in_the_measures_range():
     )
 
 
+@pytest.mark.parametrize("method", ["magnitude_squared_coherence", "partial_coherence"])
+def test_collapsed_intervals_of_squared_coherence_are_counted(method):
+    """Their back-transform clamps the bounds at 0 itself, so an interval wholly
+    below 0 arrives as [0, 0]: the count is taken here from the replicates, on
+    the scale of atanh(sqrt(.))."""
+    signals = np.random.default_rng(0).standard_normal((512, 8, 3))
+    _, connectivity = _connectivity(signals)
+    request = {"leave_out": "trial", "keep_replicates": True}
+    with pytest.warns(UserWarning, match="lie wholly outside") as caught:
+        result = connectivity.jackknife(method, interval_center="bias_corrected", **request)
+    n = len(result.replicates)
+    estimate = np.arctanh(np.sqrt(result.estimate[..., ~np.eye(3, dtype=bool)]))
+    replicates = np.arctanh(np.sqrt(result.replicates[..., ~np.eye(3, dtype=bool)]))
+    center = n * estimate - (n - 1) * replicates.mean(axis=0)
+    standard_error = np.sqrt((n - 1) * replicates.var(axis=0))
+    below = center + scipy.stats.t.ppf(0.975, n - 1) * standard_error < 0
+    assert below.any()
+    assert not below.all()
+    (collapsed,) = [w for w in caught if "lie wholly outside" in str(w.message)]
+    assert f"{below.sum()} of {result.estimate.size} bias-corrected" in str(collapsed.message)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*lie wholly outside")
+        connectivity.jackknife(method, **request)
+
+
 @pytest.mark.parametrize("method", ["magnitude_squared_coherence", "power"])
 def test_public_function_reproduces_a_weighted_band_bias_corrected_interval(
     time_series, method
@@ -2258,6 +2284,17 @@ def test_a_mask_shared_by_the_replicates_counts_each_of_them(shape):
         assert np.isnan(bound[3])
 
 
+def test_the_too_few_warning_counts_elements_not_entries_of_the_mask():
+    """A mask of one entry per replicate stands for every element."""
+    replicates = np.random.default_rng(12).standard_normal((6, 4, 3))
+    counted = np.array([True, True, False, False, False, False])[:, None, None]
+    with pytest.warns(UserWarning, match="12 of 12 elements have fewer than 3 replicates"):
+        result = jackknife_confidence_interval(
+            replicates.mean(axis=0), replicates, replicate_is_valid=counted
+        )
+    assert np.isnan(result.confidence_interval).all()
+
+
 def test_the_result_records_the_unit_each_replicate_left_out(time_series):
     """``leave_out`` is the keyword; ``leave_out_unit`` says whether a
     replicate left out a whole trial, a taper, or a segment in time."""
@@ -2605,9 +2642,92 @@ def test_band_power_in_the_last_cell_of_one_sided_coefficients_is_refused(
     _refuse_computing(monkeypatch, "power")
     with pytest.raises(
         ValueError,
-        match=rf"band 'top' of one-sided coefficients.*above {last - 0.5!r}.*two-sided",
+        match=rf"band 'top': .*above {last - 0.5!r}.*one-sided coefficients record no Nyquist.*two-sided",
     ):
         one_sided.jackknife("power", **kwargs)
+
+
+def _one_sided_band_power(connectivity, band):
+    return connectivity.jackknife(
+        "power",
+        one_sided=True,
+        leave_out="trial",
+        frequency_bands={"top": band},
+        frequency_reduction="integral",
+    ).estimate[:, 0]
+
+
+def test_bands_reach_the_last_of_log_spaced_one_sided_frequencies():
+    """No FFT has such bins, so none is a Nyquist bin: each holds its cell up
+    to the band's bounds, the last one half a cell."""
+    rng = np.random.default_rng(6)
+    frequencies = np.geomspace(2, 100, 20)
+    connectivity = Connectivity(
+        rng.standard_normal((1, 6, 3, 20, 2, 2)) @ [1, 1j],
+        frequencies=frequencies,
+        is_one_sided=True,
+    )
+    edges = np.concatenate((frequencies[:1], (frequencies[1:] + frequencies[:-1]) / 2, [100]))
+    widths = np.diff(np.clip(edges, 30, 100))
+    np.testing.assert_allclose(
+        _one_sided_band_power(connectivity, (30, 100)),
+        np.einsum("f,tfs->ts", widths, connectivity.power(one_sided=True)),
+        rtol=1e-12,
+    )
+
+
+def test_an_fft_with_bins_removed_still_has_an_unknown_last_cell():
+    """Bins removed around line noise leave an uneven grid whose last bin can
+    still be the Nyquist bin."""
+    _, one_sided = _real_signal_coefficients(40)
+    frequencies = to_host(one_sided.frequencies)
+    kept = ~np.isin(frequencies, [6.0, 13.0])
+    connectivity = Connectivity(
+        to_host(one_sided.fourier_coefficients)[..., kept, :],
+        frequencies=frequencies[kept],
+        is_one_sided=True,
+    )
+    with pytest.raises(ValueError, match="band 'top'"):
+        _one_sided_band_power(connectivity, (18, 20))
+    np.testing.assert_allclose(
+        _one_sided_band_power(connectivity, (15, 19)),
+        _one_sided_band_power(one_sided, (15, 19)),
+        rtol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    ("frequencies", "expected"),
+    [
+        (np.fft.rfftfreq(3000, 1 / 1000).astype(np.float32), True),
+        (np.round(np.fft.rfftfreq(300, 1 / 100), 2), True),
+        (np.delete(np.fft.rfftfreq(3000, 1 / 1000), np.s_[170:190]), True),
+        (np.arange(4.5, 40.0, 2.0), True),
+        (np.array([10.0, 12.0]), True),
+        (np.geomspace(2, 100, 20), False),
+        (np.geomspace(4, 32, 13), False),
+        (np.array([4.0, 6.0, 10.0, 13.0, 20.0]), False),
+    ],
+)
+def test_which_grids_may_hold_an_fft_s_bins(frequencies, expected):
+    """Evenly spaced, or so with bins missing, up to the rounding of the
+    stored values; not log-spaced or arbitrary."""
+    assert _may_be_fft_bins(frequencies) is expected
+
+
+def test_a_band_on_the_last_cell_s_edge_is_integrated_on_a_float32_grid():
+    """The edge is rounded as the grid's values are."""
+    rng = np.random.default_rng(8)
+    frequencies = np.fft.rfftfreq(3000, 1 / 1000)
+    coefficients = rng.standard_normal((1, 4, 1, 1501, 1, 2)) @ [1, 1j]
+    double, single = (
+        _one_sided_band_power(
+            Connectivity(coefficients, frequencies=grid, is_one_sided=True),
+            (400, 500 - 1 / 6),
+        )
+        for grid in (frequencies, frequencies.astype(np.float32))
+    )
+    np.testing.assert_allclose(single, double, rtol=1e-4)
 
 
 def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_series):
@@ -2639,7 +2759,7 @@ def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_serie
     result = quietly(connectivity.jackknife, "power", **kwargs)
     np.testing.assert_array_equal(result.estimate, labeled.values)
 
-    refused = "band 'top' of one-sided coefficients"
+    refused = "band 'top': .*one-sided coefficients record no Nyquist"
     direct = Connectivity(
         to_host(morlet.fft()), frequencies=frequencies, time=morlet.time, is_one_sided=True
     )
