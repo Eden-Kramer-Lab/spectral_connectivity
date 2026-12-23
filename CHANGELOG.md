@@ -322,9 +322,10 @@ The migration guide for code written against 2.x is
   coherence phase only 0 or pi. `Connectivity`, `Connectivity.from_transform`,
   and `fourier_connectivity` reject `is_one_sided`,
   `observations_are_independent`, and `time_bins_are_independent` values that
-  are not booleans (e.g. `"False"`, `None`, 0, or a transform's flag written as
+  are not booleans (e.g. `"False"`, 0, or a transform's flag written as
   a method), which `bool()` would misread; NumPy bools and 0-d boolean arrays
-  are accepted. `from_transform` does not take an `AttributeError` raised
+  are accepted, and `Connectivity(is_one_sided=None)`, the default, leaves it
+  undeclared. `from_transform` does not take an `AttributeError` raised
   inside a capability property for the attribute's absence.
 - Multitaper `taper_weighting` supports historical uniform weighting,
   eigenvalue weighting, and Thomson adaptive frequency/signal-specific
@@ -1812,6 +1813,15 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   every bin above 0 Hz was labeled too high. Assigning a one-sided instance's
   `fourier_coefficients` an array with another number of bins, which reset its
   frequencies to that grid with a warning, raises too.
+- `Connectivity(coefficients)` with neither `frequencies` nor `is_one_sided`
+  warns when the coefficients look like `np.fft.rfft` output, which it reads
+  as a two-sided FFT: of the 501 bins of a 1000-sample `rfft` it returns 251,
+  as 2.0.1 did, and labels them at about twice their frequency. The sign is a real first bin
+  (0 Hz of real signals) without the conjugate symmetry of a full FFT of real
+  signals. The FFT of complex-valued signals and simulated complex
+  coefficients have a complex first bin and do not warn; neither do wavelet
+  coefficients, which nothing tells from those. Pass `is_one_sided=True` with
+  `frequencies`, or `is_one_sided=False` to silence the warning.
 
 ### Performance
 

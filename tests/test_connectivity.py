@@ -163,7 +163,7 @@ def test_cross_spectrum(axis, dtype):
     expected_ind[axis] = slice(1, 2)
     expected_cross_spectral_matrix[tuple(expected_ind)] = expected_slice
 
-    this_Conn = Connectivity(fourier_coefficients=fourier_coefficients)
+    this_Conn = Connectivity(fourier_coefficients=fourier_coefficients, is_one_sided=False)
     assert np.allclose(expected_cross_spectral_matrix, this_Conn._cross_spectral_matrix)
 
 
@@ -1179,7 +1179,7 @@ def test_partial_coherence_warns_and_nans_on_zero_power():
         (1, 6, 2, 4, 3)
     )
     coefficients[:, :, :, 0, :] = 0.0  # a fully dead frequency bin
-    conn = Connectivity(coefficients)
+    conn = Connectivity(coefficients, is_one_sided=False)
     with pytest.warns(UserWarning, match="zero power"):
         result = conn.partial_coherence(regularization=1e-10)
     assert np.isnan(result[:, 0]).all()
@@ -3465,7 +3465,7 @@ def test_nyquist_bin_count(n_fft_samples, expected_n_frequencies):
         (n_time_samples, n_trials, n_tapers, n_fft_samples, n_signals)
     ).astype(complex)
 
-    c = Connectivity(fourier_coefficients=fourier_coefficients)
+    c = Connectivity(fourier_coefficients=fourier_coefficients, is_one_sided=False)
 
     # magnitude_squared_coherence reports only the non-negative frequencies
     coherence = c.magnitude_squared_coherence()
@@ -4250,7 +4250,7 @@ def test_group_delay_tests_a_real_valued_bin_against_the_real_null():
         coefficients[0, 0, :, bin_index] = _pair_with_squared_coherence(
             rng, n_observations, coherence, real=is_real
         )
-    connectivity = Connectivity(coefficients)
+    connectivity = Connectivity(coefficients, is_one_sided=False)
     np.testing.assert_allclose(
         connectivity.magnitude_squared_coherence()[0, 2:, 0, 1], 0.6, rtol=1e-12
     )
@@ -4612,7 +4612,7 @@ def test_debiased_squared_phase_lag_index_is_zero_for_exactly_zero_imaginary_par
     rng = np.random.default_rng(17)
     shape = (1, 3, 4, 8, 3)
     real_coefficients = rng.standard_normal(shape).astype(complex)
-    connectivity = Connectivity(real_coefficients)
+    connectivity = Connectivity(real_coefficients, is_one_sided=False)
     np.testing.assert_array_equal(connectivity.debiased_squared_phase_lag_index(), 0.0)
 
 

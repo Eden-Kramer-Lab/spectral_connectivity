@@ -405,6 +405,60 @@ def test_reassigning_one_sided_geometry_is_refused():
     assert conn.is_one_sided
 
 
+def _tapered_fft(transform, n_fft, dtype=complex, complex_signal=False):
+    """``transform`` of random trials in the (window, trial, taper, frequency,
+    signal) layout."""
+    rng = np.random.default_rng(31)
+    series = rng.standard_normal((4, n_fft, 2))
+    if complex_signal:
+        series = series + 1j * rng.standard_normal(series.shape)
+    coefficients = transform(series * np.hanning(n_fft)[:, np.newaxis], axis=1)
+    return coefficients.astype(dtype)[np.newaxis, :, np.newaxis]
+
+
+@pytest.mark.parametrize("dtype", [np.complex128, np.complex64])
+@pytest.mark.parametrize("n_fft", [1000, 999])
+def test_undeclared_rfft_output_is_reported(n_fft, dtype):
+    """Read as a two-sided FFT, half its bins would be dropped and the rest
+    mislabeled. Its 0 Hz bin is real, as a real signal's is, but its bins are
+    not conjugate-symmetric. The warning names the caller's line."""
+    coefficients = _tapered_fft(np.fft.rfft, n_fft, dtype)
+    n_bins = n_fft // 2 + 1
+    with pytest.warns(UserWarning, match="look one-sided") as record:
+        connectivity = Connectivity(coefficients)
+    (warning,) = record
+    assert warning.filename == __file__
+    message = str(warning.message)
+    assert f"only the first {n_bins // 2 + 1} of their {n_bins} bins" in message
+    assert "frequencies=np.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency)" in message
+    assert connectivity.frequencies.size == n_bins // 2 + 1
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Connectivity(coefficients, is_one_sided=False)
+        Connectivity(coefficients, frequencies=np.fft.fftfreq(n_bins))
+        Connectivity(coefficients, is_one_sided=True, frequencies=np.fft.rfftfreq(n_fft))
+
+
+@pytest.mark.parametrize(
+    "coefficients",
+    [
+        _tapered_fft(np.fft.fft, 1000),
+        _tapered_fft(np.fft.fft, 999, np.complex64),
+        _tapered_fft(np.fft.fft, 1000, complex_signal=True),
+        _tapered_fft(np.fft.rfft, 1000)[..., [40], :],
+        np.zeros((1, 4, 1, 8, 2), dtype=complex),
+    ],
+    ids=["real", "real, odd, complex64", "complex signal", "one bin", "zero"],
+)
+def test_undeclared_two_sided_coefficients_are_silent(coefficients):
+    """The FFT of real signals is conjugate-symmetric, and that of complex
+    ones, or random coefficients, has a complex 0 Hz bin."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Connectivity(coefficients)
+
+
 @pytest.mark.parametrize("n_fft", [90, 89])
 def test_one_sided_coefficients_need_their_frequencies(n_fft):
     """A grid of K bins from 0 to 0.5 is right only for the rfft of an even
@@ -477,15 +531,20 @@ def test_fft_order_check_allows_for_the_coordinate_precision(n_fft, dtype):
 
 
 @pytest.mark.parametrize(
-    "flag",
+    ("flag", "value"),
     [
-        "is_one_sided",
-        "observations_are_independent",
-        "time_bins_are_independent",
-        "time_bins_are_disjoint",
+        (flag, value)
+        for flag in (
+            "is_one_sided",
+            "observations_are_independent",
+            "time_bins_are_independent",
+            "time_bins_are_disjoint",
+        )
+        for value in ("False", None, 0, print)
+        # None is is_one_sided's default: undeclared.
+        if (flag, value) != ("is_one_sided", None)
     ],
 )
-@pytest.mark.parametrize("value", ["False", None, 0, print])
 def test_constructor_flags_must_be_bools(flag, value):
     """``bool()`` would read "False" or a function as True and None or 0 as
     False, silently changing how the spectrum is treated."""
