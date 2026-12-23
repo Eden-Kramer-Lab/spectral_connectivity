@@ -1617,8 +1617,8 @@ def test_jackknife_interval_coverage_for_gaussian_mean():
     samples = rng.standard_normal((n_repetitions, n))
     estimate = samples.mean(axis=1)
     # Leave-one-out means, stacked on the first axis: shape (n, n_repetitions).
-    leave_one_out = (samples.sum(axis=1)[None, :] - samples.T) / (n - 1)
-    result = jackknife_confidence_interval(estimate, leave_one_out, confidence_level=0.95)
+    replicates = (samples.sum(axis=1)[None, :] - samples.T) / (n - 1)
+    result = jackknife_confidence_interval(estimate, replicates, confidence_level=0.95)
 
     lower, upper = result.confidence_interval
     coverage = np.mean((lower <= 0.0) & (upper >= 0.0))

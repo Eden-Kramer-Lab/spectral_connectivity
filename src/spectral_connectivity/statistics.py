@@ -115,7 +115,7 @@ class JackknifeResult:
         bounds the same way (``np.clip``) to match. The
         array is the one the interval was computed from, ``n_replicates``
         times the memory of ``estimate``. From
-        :func:`jackknife_confidence_interval`, ``leave_one_out`` itself (not a
+        :func:`jackknife_confidence_interval`, the ``replicates`` given (not a
         copy).
 
         For an interval on another statistic of the measure (a difference
@@ -498,7 +498,7 @@ def _validate_jackknife_transformation(transformation: object) -> None:
 
 def jackknife_confidence_interval(
     estimate: NDArray[np.floating],
-    leave_one_out: NDArray[np.floating],
+    replicates: NDArray[np.floating],
     *,
     confidence_level: float = 0.95,
     transformation: Literal[
@@ -513,7 +513,7 @@ def jackknife_confidence_interval(
     ----------
     estimate : array, shape (...)
         Full-sample estimate of a real-valued measure.
-    leave_one_out : array, shape (n_replicates, ...)
+    replicates : array, shape (n_replicates, ...)
         Replicates with one observation omitted each, stacked on the first
         axis; the remaining axes must match ``estimate``. A NaN replicate is
         an undefined value of the measure and makes its element's interval
@@ -542,7 +542,7 @@ def jackknife_confidence_interval(
         below 0 (``Connectivity.jackknife`` clips it).
     replicate_is_valid : array of bool, optional
         Which replicates count in each element: an array that broadcasts
-        against ``leave_one_out``, ``False`` where a replicate left out a
+        against ``replicates``, ``False`` where a replicate left out a
         unit the element never had, so that leaving it out removed nothing
         (``JackknifeResult.replicate_is_valid`` of
         :meth:`Connectivity.jackknife`, where observation weights drop a unit
@@ -556,7 +556,7 @@ def jackknife_confidence_interval(
         Estimate, bias-corrected estimate, standard error, and confidence
         bounds, all on the original scale and with the shape of ``estimate``.
         The standard error is converted back with the local delta method.
-        ``replicates`` is ``leave_one_out``. ``n_replicates`` is the number
+        ``replicates`` is the array given. ``n_replicates`` is the number
         of replicates, or, with ``replicate_is_valid``, each element's count
         of the replicates it used (an array that broadcasts against
         ``estimate``; 0 where it is NaN for having too few).
@@ -613,7 +613,7 @@ def jackknife_confidence_interval(
     _validate_jackknife_transformation(transformation)
     _validate_interval_center(interval_center)
     estimate_array = np.asarray(estimate)
-    replicates = np.asarray(leave_one_out)
+    replicates = np.asarray(replicates)
     if np.iscomplexobj(estimate_array) or np.iscomplexobj(replicates):
         msg = "Jackknife intervals require a real-valued measure."
         raise TypeError(msg)
@@ -621,7 +621,7 @@ def jackknife_confidence_interval(
         replicates.ndim != estimate_array.ndim + 1
         or replicates.shape[1:] != estimate_array.shape
     ):
-        msg = "leave_one_out must have shape (n_replicates, *estimate.shape)."
+        msg = "replicates must have shape (n_replicates, *estimate.shape)."
         raise ValueError(msg)
     if replicates.shape[0] < 2:
         msg = "Jackknife inference requires at least 2 replicates."
@@ -640,7 +640,7 @@ def jackknife_confidence_interval(
             broadcast_shape = None
         if broadcast_shape != replicates.shape:
             msg = (
-                "replicate_is_valid must broadcast against leave_one_out, of shape "
+                "replicate_is_valid must broadcast against replicates, of shape "
                 f"{replicates.shape}; got shape {replicate_is_valid.shape}."
             )
             raise ValueError(msg)
