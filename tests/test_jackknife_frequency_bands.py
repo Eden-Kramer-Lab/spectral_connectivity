@@ -404,18 +404,27 @@ def test_two_replicates_keep_elements_in_which_both_count():
     np.testing.assert_array_equal(result.standard_error[:1], plain.standard_error)
 
 
-def test_jackknife_result_is_built_from_its_original_fields():
-    """The fields added since the first 3.0 builds default to None."""
+def test_jackknife_result_is_built_by_keyword_and_compares_by_identity():
+    """Fields are keyword-only, the ones only some results have default to
+    None, and results of the same arrays are different objects: comparing
+    their fields would raise, as an array has no single truth value."""
     estimate = np.ones(3)
-    result = JackknifeResult(
-        estimate=estimate,
-        bias_corrected=estimate,
-        standard_error=estimate,
-        confidence_interval=(estimate, estimate),
-        n_replicates=5,
-        transformation="identity",
-        confidence_level=0.95,
-    )
+    fields = {
+        "estimate": estimate,
+        "bias_corrected": estimate,
+        "standard_error": estimate,
+        "confidence_interval": (estimate, estimate),
+        "n_replicates": 5,
+        "transformation": "identity",
+        "confidence_level": 0.95,
+    }
+    result = JackknifeResult(**fields)
+    with pytest.raises(TypeError, match="positional argument"):
+        JackknifeResult(*fields.values())
+    same_fields = JackknifeResult(**{**fields, "estimate": estimate.copy()})
+    assert result == result
+    assert result != same_fields
+    assert len({result, same_fields}) == 2
     assert (
         result.replicates,
         result.frequency_bands,

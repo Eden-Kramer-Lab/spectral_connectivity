@@ -48,7 +48,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class JackknifeResult:
     """Leave-one-observation-out estimate and Student-t jackknife interval.
 
@@ -57,6 +57,9 @@ class JackknifeResult:
     for a pairwise connectivity measure, or ``(n_time, n_bands, n_signals,
     n_signals)`` when :meth:`Connectivity.jackknife` reduces it to
     ``frequency_bands``.
+
+    Results compare by identity, since their fields are arrays: compare the
+    fields (``np.array_equal``) instead.
 
     Attributes
     ----------
