@@ -1233,7 +1233,11 @@ def test_band_reduce_refuses_what_is_not_a_mapping_of_bands(frequency_bands):
 @pytest.mark.parametrize(
     ("frequency_bands", "frequency_reduction", "message"),
     [
-        ({"a": (1, 2)}, "median", "frequency_reduction must be either 'mean' or 'integral'"),
+        (
+            {"a": (1, 2)},
+            "median",
+            "frequency_reduction must be 'mean' or 'integral', got 'median'",
+        ),
         ({"a": (7, 9)}, "mean", "Band 'a' .* contains no frequency bin"),
     ],
 )
@@ -1348,3 +1352,11 @@ def test_band_reduce_keeps_the_indexes_of_other_dimensions():
     assert set(reduced.xindexes) == {"time", "time_ms", "band"}
     xr.testing.assert_identical(reduced.sel(time_ms=500.0), reduced.isel(time=1))
     np.testing.assert_array_equal(reduced.sel(time_ms=500.0, band="low"), 10.0)
+
+
+def test_band_reduce_rejects_an_unknown_reduction():
+    power = multitaper_connectivity(
+        np.random.default_rng(0).standard_normal((100, 3, 2)), 100, method="power"
+    )
+    with pytest.raises(ValueError, match="must be 'mean' or 'integral', got 'bogus'"):
+        frequency_band_reduce(power, {"all": (0, 50)}, frequency_reduction="bogus")

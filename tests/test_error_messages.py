@@ -14,6 +14,7 @@ import warnings
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from spectral_connectivity import (
     Connectivity,
@@ -418,6 +419,62 @@ def test_transposed_input_names_its_layout(call, expected):
     # stays the cause.
     assert isinstance(excinfo.value.__cause__, ValueError)
     assert "window" in str(excinfo.value.__cause__)
+
+
+@pytest.mark.parametrize("transform", [multitaper_connectivity, Multitaper])
+@pytest.mark.parametrize(
+    ("shape", "call", "time_first"),
+    [
+        ((10, 32, 201), "x.transpose(2, 0, 1)", (201, 10, 32)),  # MNE's epochs
+        ((32, 10, 201), "x.T", (201, 10, 32)),
+        ((20, 2000, 32), "x.transpose(1, 0, 2)", (2000, 20, 32)),
+        ((20, 2000, 3), "x.transpose(1, 0, 2)", (2000, 20, 3)),
+    ],
+)
+def test_transposed_trials_error_names_the_transpose(transform, shape, call, time_first):
+    """With several trials, each order needs its own transpose, and following
+    the one for the array's order works."""
+    x = np.random.default_rng(0).standard_normal(shape)
+    settings = {"time_window_duration": 0.2, "time_halfbandwidth_product": 2}
+    with pytest.raises(ValueError, match=r"put time on the first axis, e\.g\. x") as excinfo:
+        transform(x, 1000, **settings)
+    assert f"{call} for (n_" in str(excinfo.value)
+    fixed = eval(call, {"x": x})
+    assert fixed.shape == time_first
+    Multitaper(fixed, 1000, **settings)
+
+
+def test_named_axes_are_not_called_transposed_when_the_window_is_too_long():
+    """A DataArray's names give the order, so its error is the window's."""
+    labeled = xr.DataArray(np.zeros((50, 5, 64)), dims=("time", "trial", "signal"))
+    with pytest.raises(ValueError, match="window") as excinfo:
+        multitaper_connectivity(labeled, 1000, time_window_duration=0.1)
+    assert "transposed" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("segment", "given"),
+    [
+        ({"segment_duration": 500}, "segment_duration=500 s (500000 samples)"),
+        ({"n_time_samples_per_segment": 1500}, "n_time_samples_per_segment=1500"),
+    ],
+)
+def test_welch_segment_longer_than_the_recording_names_welch_s_settings(segment, given):
+    """Not the window settings of the STFT that computes the segments."""
+    with pytest.raises(ValueError, match="longer than the time series") as excinfo:
+        Welch(np.zeros((1000, 3, 2)), 1000, **segment)
+    assert str(excinfo.value) == (
+        f"{given} is longer than the time series (1000 samples, 1 s at "
+        "sampling_frequency=1000 Hz), so no segment fits. Use segment_duration <= 1.0 s "
+        "or n_time_samples_per_segment <= 1000."
+    )
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
+
+
+def test_welch_too_short_and_transposed_keeps_the_layout_error():
+    with pytest.raises(ValueError, match="It looks transposed"):
+        Welch(np.zeros((3, 1, 1000)), 500, segment_duration=0.5)
 
 
 def test_short_window_without_transposed_layout_keeps_its_message():

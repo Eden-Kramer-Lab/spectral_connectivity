@@ -71,6 +71,12 @@ def _expected_sample_coherence(true_coherence, m):
     return values
 
 
+def _one_sided(coefficients, **kwargs):
+    """The coefficients at a few bins, whose frequencies only label the result."""
+    frequencies = np.arange(coefficients.shape[-2])
+    return Connectivity(coefficients, is_one_sided=True, frequencies=frequencies, **kwargs)
+
+
 def _off(n_signals):
     return ~np.eye(n_signals, dtype=bool)
 
@@ -94,7 +100,7 @@ def test_unshrunk_mean_is_the_exact_mean_for_gaussian_observations(model, n_sign
     spectrum = _model_spectrum(model, n_signals)
     truth = _normalized_inverse(spectrum)
     coefficients = _gaussian_coefficients(spectrum, 300, n_trials, seed=1)
-    estimate = Connectivity(coefficients, is_one_sided=True).partial_coherence()
+    estimate = _one_sided(coefficients).partial_coherence()
     off = _off(n_signals)
     expected = _expected_sample_coherence(truth[..., off], n_trials - n_signals + 2)
     mean, limit = _mean_and_limit(estimate[..., off])
@@ -104,6 +110,8 @@ def test_unshrunk_mean_is_the_exact_mean_for_gaussian_observations(model, n_sign
         assert np.max(truth[..., distance >= 2]) < 1e-20
 
 
+# It averages 1440 trials of 32 samples, the shape of trials read as time samples.
+@pytest.mark.filterwarnings("ignore:Your time series has only 32 time points")
 def test_multitaper_estimate_is_a_draw_around_the_expected_spectrum_version():
     """From VAR time series, the multitaper partial coherence averages to the
     exact mean (as above) around the partial coherence of the spectrum that
@@ -172,9 +180,7 @@ def test_unshrunk_equals_the_per_signal_loaded_inverse_of_the_sample_spectrum():
     power = np.real(np.diagonal(spectrum, axis1=-2, axis2=-1))
     off = _off(4)
     for regularization in (1e-12, 1e-2):
-        actual = Connectivity(coefficients, is_one_sided=True).partial_coherence(
-            regularization=regularization
-        )
+        actual = _one_sided(coefficients).partial_coherence(regularization=regularization)
         expected = _normalized_inverse(spectrum, regularization * power)
         np.testing.assert_allclose(actual[..., off], expected[..., off], rtol=1e-9, atol=1e-14)
         assert np.isnan(actual[..., ~off]).all()
@@ -189,7 +195,7 @@ def test_shrinkage_limits_and_symmetry():
     intensity is the inverse of ``(1 - lambda) S + lambda diag(S)`` formed
     in the test, and the result is symmetric."""
     coefficients = _test_coefficients((2, 12, 2, 5, 5), seed=13)
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = _one_sided(coefficients)
     off = _off(5)
     unshrunk = connectivity.partial_coherence()
     for zero in (0, 0.0):
@@ -213,7 +219,7 @@ def test_two_signals_shrunk_partial_coherence_is_scaled_coherence(shrinkage):
     """With two signals there is nothing to condition on, so the shrunk
     partial coherence is exactly ``(1 - lambda)^2`` times the coherence."""
     coefficients = _test_coefficients((3, 8, 3, 6, 2), seed=14)
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = _one_sided(coefficients)
     coherence = np.abs(_coherency(_sample_spectrum(coefficients))[..., 0, 1]) ** 2
     intensity = (
         connectivity.partial_coherence_shrinkage() if shrinkage == "auto" else shrinkage
@@ -226,7 +232,7 @@ def test_auto_equals_each_bins_own_fixed_intensity():
     """``"auto"`` shrinks every bin by the intensity
     ``partial_coherence_shrinkage`` returns, applied in the test."""
     coefficients = _test_coefficients((3, 6, 2, 5, 6), seed=15)
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = _one_sided(coefficients)
     intensity = connectivity.partial_coherence_shrinkage()
     spectrum = _sample_spectrum(coefficients)
     power = np.real(np.diagonal(spectrum, axis1=-2, axis2=-1))
@@ -306,9 +312,7 @@ def test_auto_intensity_is_the_documented_formula(shape, expectation_type, mixin
     coefficients = _test_coefficients(shape, seed=17, mixing=mixing)
     if shape[-1] > 2:
         coefficients[1, ..., -1] = 0.0  # a signal without power in window 1
-    connectivity = Connectivity(
-        coefficients, expectation_type=expectation_type, is_one_sided=True
-    )
+    connectivity = _one_sided(coefficients, expectation_type=expectation_type)
     with np.errstate(all="ignore"):
         actual = connectivity.partial_coherence_shrinkage()
     if expectation_type == "tapers":
@@ -351,7 +355,7 @@ def test_estimated_variance_matches_the_monte_carlo_variance_of_the_coherency():
     off = _off(n_signals)
     rho = _coherency(spectrum)[0][off]
     coefficients = _gaussian_coefficients(spectrum, n_replicates, n_trials, n_tapers, seed=19)
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = _one_sided(coefficients)
     intensity = connectivity.partial_coherence_shrinkage()[:, 0]
     coherency = _coherency(_sample_spectrum(coefficients))[:, 0][:, off]
     assert intensity.max() < 1  # unclipped, so the variance can be recovered
@@ -393,7 +397,7 @@ def test_auto_is_near_the_optimum_of_the_coherency_error(model, n_signals, n_tri
     off = _off(n_signals)
     rho = _coherency(spectrum)[:, off]
     coefficients = _gaussian_coefficients(spectrum, 400, n_trials, seed=20)
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = _one_sided(coefficients)
     coherency = _coherency(_sample_spectrum(coefficients))[..., off]
     intensity = connectivity.partial_coherence_shrinkage()
 
@@ -430,7 +434,7 @@ def test_auto_lowers_the_partial_coherence_error_with_few_observations(
     off = _off(n_signals)
     truth = _normalized_inverse(spectrum)[:, off]
     coefficients = _gaussian_coefficients(spectrum, 300, n_trials, seed=21)
-    connectivity = Connectivity(coefficients, is_one_sided=True)
+    connectivity = _one_sided(coefficients)
 
     def error(estimate):
         return np.mean((estimate[..., off] - truth) ** 2, axis=(-2, -1))

@@ -21,6 +21,21 @@ array works too.
 
 ```
 
+An array in another order is read as if it were in this one, and gives
+plausible but wrong results; only the clearest cases warn. MNE's
+`epochs.get_data()` is `(n_epochs, n_channels, n_times)`, so put time first:
+
+```python
+>>> mne_data = rng.standard_normal((4, 3, 1000))  # epochs.get_data()
+>>> mne_data.transpose(2, 0, 1).shape  # (n_time_samples, n_trials, n_signals)
+(1000, 4, 3)
+
+```
+
+An array `(n_trials, n_time_samples, n_signals)` needs `.transpose(1, 0, 2)`.
+A [labeled DataArray](#pass-a-labeled-dataarray) needs neither: its dimension
+names give the order.
+
 ## Discover the available measures
 
 `list_measures()` enumerates every valid `method` name, with its output
@@ -219,9 +234,10 @@ measure. Shared spectra are cached, so this is cheaper than separate calls.
 `power` is indexed by `source` on purpose: in a Dataset it shares the `source`
 axis of the pairwise measures, so `result["power"].sel(source="0")` is the
 power of the signal whose row `result["magnitude_squared_coherence"].sel(
-source="0")` holds. The component measures' filters and patterns use a
-`signal` axis instead, because each holds weights over the same channels for
-both sides of a connection (`side="source"` and `side="target"`). For a
+source="0")` holds. Spatial weights use a `signal` axis instead: the component
+measures' filters and patterns hold weights over the same channels for both
+sides of a connection (`side="source"` and `side="target"`), and
+`global_coherence_vectors` hold weights over all channels, with no sides. For a
 standalone channel axis, rename it:
 
 ```python
@@ -364,7 +380,7 @@ frequency, for the statistics functions:
 
 ```python
 >>> from spectral_connectivity import Connectivity, Multitaper
->>> from spectral_connectivity.statistics import coherence_significance_pvalue
+>>> from spectral_connectivity.statistics import coherence_significance_p_value
 >>> multitaper = Multitaper(
 ...     time_series,
 ...     sampling_frequency=sampling_frequency,
@@ -374,7 +390,7 @@ frequency, for the statistics functions:
 >>> connectivity = Connectivity.from_transform(multitaper)
 >>> connectivity.n_valid_observations[:, 0].tolist()  # of 4 trials x 5 tapers
 [15, 20, 15, 20]
->>> p_values = coherence_significance_pvalue(
+>>> p_values = coherence_significance_p_value(
 ...     connectivity.coherency(),
 ...     connectivity.n_valid_observations[..., np.newaxis, np.newaxis],
 ... )
@@ -588,8 +604,9 @@ sets the null, so choose it for the question:
   `time_bins_are_disjoint=True` if they do not. The units are counted in each
   window: where `artifact_samples` leaves a window one trial, it is not tested
   (NaN p-values, with a warning), and a window left few trials can dominate
-  the family maximum under `"conjugation"`, so `fwer_axis=(1, 2, 3)` then
-  corrects each window on its own.
+  the family maximum under `"conjugation"`, so `fwer_axis=(1, 2, 3)`
+  (`(1, 2)` for `phase_slope_index`, which has no frequency axis) then corrects
+  each window on its own.
 
 Here signal 1 is signal 0 delayed by 3 samples (6 ms) and signal 2 is
 independent:
@@ -1135,7 +1152,7 @@ Name the lines the previous recipe finds. Three things to know, with their
 sizes in the `line_frequencies` docs of `Multitaper`: a line must lie close to
 its named frequency; the fit also takes about `1 / n_tapers` of the noise near
 each line (a shallow notch in the spectrum); and a test there that counts
-`n_observations`, such as `coherence_significance_pvalue`, is then too liberal,
+`n_observations`, such as `coherence_significance_p_value`, is then too liberal,
 so count `n_observations - n_trials` within the half-bandwidth of a removed
 line. To subtract a line only where it is present, add
 `line_significance_threshold` (a strict level such as `1e-3`, since each
@@ -1161,6 +1178,35 @@ the multitaper step and use `fourier_connectivity`. NumPy inputs may use the
 16
 
 ```
+
+Normalized measures such as coherence do not depend on the coefficients'
+scale; `power` and `cross_spectral_density` have it. One-sided coefficients
+(`np.fft.rfft` output, wavelets) are used as given, without doubling, and need
+their `frequencies`. For a one-sided power spectral density divide the FFT by
+`sqrt(sampling_frequency)`, use a unit-energy window (here none, so
+`1 / sqrt(n)`), and multiply every bin except 0 Hz and, for an even FFT
+length, Nyquist by `sqrt(2)`. Without that last factor the band power below
+would be half as large:
+
+```python
+>>> n = time_series.shape[0]
+>>> rfft = np.fft.rfft(time_series, axis=0) / np.sqrt(500 * n)
+>>> rfft[1 : (n + 1) // 2] *= np.sqrt(2)
+>>> one_sided = fourier_connectivity(
+...     rfft.transpose(1, 0, 2), np.fft.rfftfreq(n, 1 / 500), method="power"
+... )
+>>> two_sided = fourier_connectivity(
+...     np.fft.fft(time_series, axis=0).transpose(1, 0, 2) / np.sqrt(500 * n),
+...     np.fft.fftfreq(n, 1 / 500),
+...     method="power",
+... )
+>>> bool(np.allclose(one_sided, two_sided))
+True
+
+```
+
+The result cannot know whether one-sided coefficients were scaled this way, so
+its `interpretation` says that the power has the scale they were given.
 
 ## Plug in your own transform
 
@@ -1210,8 +1256,8 @@ True
 cross-spectral matrix it gives is the model's population value, with no
 estimation error: what an estimate of data simulated from the model should
 find, or the connectivity of a model fitted elsewhere. Label its results with
-`connectivity_to_xarray(transform, method)`, one measure per call
-(`multitaper_connectivity` estimates from a time series and does not take a
+`connectivity_to_xarray(transform, method)`, where `method` is one measure or a
+list (`multitaper_connectivity` estimates from a time series and does not take a
 transform); `Connectivity.from_var(...)`, the shortcut for
 `Connectivity.from_transform(VARSpectrum(...))`, gives the arrays.
 `coefficients[k - 1]` is `A_k`, with the lag on the first axis (for MVGC's
@@ -1406,7 +1452,9 @@ spelling, while the returned `frequency` coordinate otherwise keeps the
 supplied attrs as given.
 Whether external coefficients were one-sided is an input setting, recorded as
 `is_one_sided` in `transform_parameters_json`; it does not describe the
-returned frequency grid. A labeled or explicitly declared trial axis, or the
+returned frequency grid. The `power` and `cross_spectral_density` of one-sided
+ones have the coefficients' scale, which their `long_name` and
+`interpretation` say in place of `list_measures()`' description of a density. A labeled or explicitly declared trial axis, or the
 trial axis of a 4-D/5-D NumPy array, supplies `n_trials`, while an arbitrary
 observation axis supplies only the raw observation count.
 Unambiguous scalar recording coordinates such as `subject`/`session` keep
@@ -1505,7 +1553,8 @@ Common cases:
   the output window centers, and a `sampling_frequency` you pass is checked
   against it.
 - A 1-D index on the signal dimension, including its label type, becomes the
-  `source`/`target` coordinates unless you pass `signal_names`.
+  `source`/`target` (and `signal`) coordinates unless you pass
+  `signal_names`.
 
 If you hit an error or a warning:
 

@@ -136,6 +136,7 @@ def test_counting_measures_use_each_frequency_count(measure):
             observations = valid[window, :, :, frequency, 0]
             kept = Connectivity(
                 coefficients[window][observations][None, :, None, [frequency], :],
+                frequencies=[1.0],
                 is_one_sided=True,
             )
             np.testing.assert_allclose(

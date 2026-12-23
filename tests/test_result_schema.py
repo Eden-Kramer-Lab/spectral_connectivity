@@ -1303,6 +1303,61 @@ def test_power_units_are_known_only_when_input_states_them(data, units):
         assert "units" not in result.attrs
 
 
+@pytest.mark.parametrize("method", ["power", "cross_spectral_density"])
+@pytest.mark.parametrize("n_fft", [90, 89], ids=["even", "odd"])
+def test_one_sided_coefficients_keep_the_scale_they_are_given(data, n_fft, method):
+    """One-sided coefficients are used as given: an rfft has half the density
+    of the full FFT of the same data at the bins between 0 Hz and Nyquist, so
+    the result says the scale is the coefficients', not that it is a one-sided
+    density. With those bins multiplied by ``sqrt(2)``, as documented, it is
+    the density the full FFT gives."""
+    data = data[:n_fft] / np.sqrt(64 * n_fft)
+    two_sided = _fourier_dataarray(data, np.fft.fftfreq(n_fft, 1 / 64))
+    one_sided = xr.DataArray(
+        np.fft.rfft(data, axis=0),
+        dims=("frequency", "trial", "signal"),
+        coords={"frequency": np.fft.rfftfreq(n_fft, 1 / 64)},
+    )
+    interior = slice(1, (n_fft + 1) // 2)
+    scaled = one_sided.copy(deep=True)
+    scaled[interior] *= np.sqrt(2)
+
+    density = fourier_connectivity(two_sided, method=method)
+    as_given = fourier_connectivity(one_sided, method=method)
+    expected = density.values.copy()
+    expected[:, interior] /= 2
+    np.testing.assert_allclose(as_given.values, expected, rtol=1e-10, atol=1e-18)
+    np.testing.assert_allclose(
+        fourier_connectivity(scaled, method=method).values,
+        density.values,
+        rtol=1e-10,
+        atol=1e-18,
+    )
+
+    assert (
+        "one-sided coefficients, on the scale they were given"
+        in (as_given.attrs["interpretation"])
+    )
+    assert "density" not in as_given.attrs["long_name"]
+    assert "density" in density.attrs["long_name"]
+    assert "scale they were given" not in density.attrs["interpretation"]
+    in_a_dataset = fourier_connectivity(one_sided, method=[method, "coherency"])[method]
+    assert in_a_dataset.attrs["interpretation"] == as_given.attrs["interpretation"]
+    band = fourier_connectivity(one_sided, method=method, frequency_bands={"low": (0, 9)})
+    assert as_given.attrs["interpretation"] in band.attrs["interpretation"]
+
+
+@pytest.mark.parametrize("name", ["multitaper", "stft", "welch", "morlet"])
+def test_transforms_power_is_labeled_a_one_sided_density(data, name):
+    """The package's transforms scale their coefficients, the one-sided Morlet
+    ones too."""
+    result = connectivity_to_xarray(_transform(name, data), method="power")
+    assert result.attrs["interpretation"] == (
+        "One-sided power spectral density of each signal."
+    )
+    assert result.attrs["long_name"] == "Power spectral density"
+
+
 _COOKBOOK = Path(__file__).parents[1] / "docs" / "cookbook.md"
 _SCHEMA_SECTION = "## Result schema and transform bandwidth"
 _COMPATIBILITY_LIST_START = "remain compatibility copies"

@@ -5,6 +5,7 @@ import functools
 import inspect
 import warnings
 from collections.abc import Callable, Hashable, Iterator, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from logging import getLogger
 from typing import (
@@ -165,7 +166,7 @@ _HARMONIC_F_TEST_PADDING = 4
 _LINE_FIT_MAX_CONDITION = 1e8
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class HarmonicFTestResult:
     """Thomson's harmonic F-test for a sinusoid at each frequency.
 
@@ -687,8 +688,8 @@ class SpectralTransform(Protocol):
         transform lists them in standard FFT order (``numpy.fft.fftfreq``); a
         one-sided transform lists non-negative, strictly increasing values.
         ``None`` makes :class:`Connectivity` use normalized frequencies in cycles per
-        sample: ``numpy.fft.fftfreq(n_fft_samples)`` for a two-sided transform,
-        ``numpy.linspace(0, 0.5, n_fft_samples)`` for a one-sided one.
+        sample, ``numpy.fft.fftfreq(n_fft_samples)``; a one-sided transform
+        must give them, as its number of bins does not.
     time : ndarray, shape (n_time_windows,), or None
         Time of each time window, in seconds. ``None`` makes
         :class:`Connectivity` use the window indices.
@@ -1166,18 +1167,81 @@ def _is_recording_too_short(error: BaseException | None) -> bool:
     return getattr(error, "_recording_too_short", False)
 
 
-def _transposed_layout_error(n_time: int, n_signals: int, expected: str) -> ValueError:
-    """The error for a recording too short for its window when it has more
-    signals than time samples, so is most likely transposed.
+# True while multitaper_connectivity builds the transform of a DataArray, whose
+# axes it has put in order by their names: their lengths then say nothing about
+# the order.
+_axes_ordered_by_name: ContextVar[bool] = ContextVar("_axes_ordered_by_name", default=False)
+
+# The trials per time sample from which the two axes are taken to be swapped.
+# Real epochs stay below it (500 trials of 100 samples have 5), and trials-first
+# input is above it once a trial has 10 times more samples than there are trials.
+_SWAPPED_TRIALS_PER_TIME_SAMPLE = 10
+
+
+def _is_unusual_layout(shape: Sequence[int]) -> bool:
+    """Whether a ``(n_time_samples, n_trials, n_signals)`` shape has so few time
+    samples that another axis is probably the time axis.
+
+    That is fewer time samples than signals, or at least
+    ``_SWAPPED_TRIALS_PER_TIME_SAMPLE`` trials per time sample. Never for axes
+    put in order by their names.
+    """
+    n_time, n_trials, n_signals = shape
+    return not _axes_ordered_by_name.get() and (
+        n_time < n_signals or n_trials >= _SWAPPED_TRIALS_PER_TIME_SAMPLE * n_time
+    )
+
+
+def _transposes_putting_time_first(shape: Sequence[int]) -> list[tuple[str, str]]:
+    """The order each longer axis than the first would have if it were time,
+    with the method call that puts it first: ``[(order, call), ...]``.
+
+    Which axis is time cannot be told from the lengths alone: 50 epochs of 306
+    channels and 201 samples have more channels than samples.
+    """
+    n_time, n_trials, n_signals = shape
+    transposes = []
+    if n_trials > n_time:
+        transposes.append(("(n_trials, n_time_samples, n_signals)", "transpose(1, 0, 2)"))
+    if n_signals > n_time:
+        transposes += [
+            (
+                "(n_trials, n_signals, n_time_samples), as MNE's epochs.get_data() returns",
+                "transpose(2, 0, 1)",
+            ),
+            ("(n_signals, n_trials, n_time_samples)", "T"),
+        ]
+    return transposes
+
+
+def _longest_other_axis(shape: Sequence[int]) -> str:
+    """The longer of the trial and signal axes, as in ``"64 signals"``."""
+    _, n_trials, n_signals = shape
+    return f"{n_trials} trials" if n_trials > n_signals else f"{n_signals} signals"
+
+
+def _transposed_layout_error(shape: Sequence[int], expected: str) -> ValueError:
+    """The error for a recording too short for its window when its layout is
+    unusual (:func:`_is_unusual_layout`), so it is most likely transposed.
 
     It says so instead of advising a longer window; raised from the window
     error (see :func:`_recording_too_short`), by which a caller accepting
     other layouts (``expected``) recognizes it and rebuilds the message.
+    ``shape`` is the array's, read as ``(n_time_samples, n_trials, n_signals)``.
     """
+    n_time, n_trials, _ = shape
+    # With one trial x.T is also right for a 2-D array.
+    transpose = (
+        "x.T"
+        if n_trials == 1
+        else ", or ".join(
+            f"x.{call} for {order}" for order, call in _transposes_putting_time_first(shape)
+        )
+    )
     return ValueError(
         f"Your array has {n_time} time sample{'' if n_time == 1 else 's'} and "
-        f"{n_signals} signals; expected {expected}. It looks transposed: put "
-        "time on the first axis, e.g. x.T. Read as given, its recording is too "
+        f"{_longest_other_axis(shape)}; expected {expected}. It looks transposed: put "
+        f"time on the first axis, e.g. {transpose}. Read as given, its recording is too "
         "short to analyze."
     )
 
@@ -1190,9 +1254,8 @@ def _transposed_layout_hint(time_series: BackendArray) -> Iterator[None]:
     try:
         yield
     except ValueError as error:
-        n_time, _, n_signals = time_series.shape
-        if _is_recording_too_short(error) and n_time < n_signals:
-            raise _transposed_layout_error(n_time, n_signals, _TRANSFORM_LAYOUT) from error
+        if _is_recording_too_short(error) and _is_unusual_layout(time_series.shape):
+            raise _transposed_layout_error(time_series.shape, _TRANSFORM_LAYOUT) from error
         raise
 
 
@@ -1201,6 +1264,37 @@ def _listed_indices(flags: BackendArray, limit: int = 10) -> str:
     indices = np.flatnonzero(to_numpy(flags)).tolist()
     shown = ", ".join(map(str, indices[:limit]))
     return f"[{shown}, ...]" if len(indices) > limit else f"[{shown}]"
+
+
+def _warn_about_unusual_layout(shape: Sequence[int]) -> None:
+    """Warn when a ``(n_time_samples, n_trials, n_signals)`` shape is unusual
+    (:func:`_is_unusual_layout`), with the transpose for each likely order."""
+    if not _is_unusual_layout(shape):
+        return
+    fixes = "".join(
+        f"  >>> # If your array is {order}:\n  >>> time_series = time_series.{call}\n"
+        for order, call in _transposes_putting_time_first(shape)
+    )
+    if shape[1] == 1:
+        fixes = fixes.replace(
+            "(n_signals, n_trials, n_time_samples)",
+            "(n_signals, n_time_samples) or (n_signals, n_trials, n_time_samples)",
+        )
+    warnings.warn(
+        f"Your time series has only {shape[0]} time points but {_longest_other_axis(shape)}. "
+        "This seems unusual and your data may be transposed.\n"
+        "\n"
+        "Expected shape: (n_time_samples, n_trials, n_signals)\n"
+        f"Your shape: {tuple(shape)}\n"
+        "\n"
+        "A wrong axis order gives plausible but wrong results. If your data is "
+        "transposed, use:\n"
+        f"{fixes}"
+        "\n"
+        "If your data is intentionally short (e.g., very brief epochs), you can ignore this warning.",
+        UserWarning,
+        stacklevel=stacklevel_outside_package(),
+    )
 
 
 def _warn_about_unusual_time_series(
@@ -1227,24 +1321,7 @@ def _warn_about_unusual_time_series(
     ``finite_outside_artifacts`` (``artifact_samples="nonfinite"``) skips the
     finiteness check its caller has already made.
     """
-    # Warn if data appears to be transposed (very few time points, many signals)
-    n_time, _, n_signals = time_series.shape
-    if n_time < n_signals:
-        warnings.warn(
-            f"Your time series has only {n_time} time points but {n_signals} signals. "
-            "This seems unusual and your data may be transposed.\n"
-            "\n"
-            "Expected shape: (n_time_samples, n_trials, n_signals)\n"
-            f"Your shape: {time_series.shape}\n"
-            "\n"
-            "If your data is transposed, use:\n"
-            "  >>> time_series_correct = time_series.T  # or appropriate transpose\n"
-            "\n"
-            "If your data is intentionally short (e.g., very brief epochs), you can ignore this warning.",
-            UserWarning,
-            stacklevel=stacklevel_outside_package(),
-        )
-
+    _warn_about_unusual_layout(time_series.shape)
     if finite_outside_artifacts:
         return True
     is_finite = xp.isfinite(time_series)
@@ -2770,6 +2847,7 @@ class Multitaper(_WindowedFourierTransform):
         n_time_samples_per_window: int | None = None,
         n_time_samples_per_step: int | None = None,
         is_low_bias: bool = True,
+        *,
         fft_workers: int | None = None,
         taper_weighting: Literal["uniform", "eigen", "adaptive"] = "uniform",
         adaptive_max_iterations: int = 50,
@@ -4421,16 +4499,34 @@ class Welch:
                 )
             raise ValueError(msg)
         step_samples = max(1, int(np.around(segment_samples * (1 - segment_overlap))))
-        self._stft = ShortTimeFourierTransform(
-            time_series,
-            sampling_frequency=sampling_frequency,
-            detrend_type=detrend_type,
-            start_time=start_time,
-            n_fft_samples=n_fft_samples,
-            n_time_samples_per_window=segment_samples,
-            n_time_samples_per_step=step_samples,
-            fft_workers=fft_workers,
-        )
+        try:
+            self._stft = ShortTimeFourierTransform(
+                time_series,
+                sampling_frequency=sampling_frequency,
+                detrend_type=detrend_type,
+                start_time=start_time,
+                n_fft_samples=n_fft_samples,
+                n_time_samples_per_window=segment_samples,
+                n_time_samples_per_step=step_samples,
+                fft_workers=fft_workers,
+            )
+        except ValueError as error:
+            if not _is_recording_too_short(error):
+                raise
+            # Its message names window settings, which Welch does not have.
+            segment = (
+                f"n_time_samples_per_segment={n_time_samples_per_segment}"
+                if n_time_samples_per_segment is not None
+                else f"segment_duration={segment_duration} s ({segment_samples} samples)"
+            )
+            duration = n_time_samples / sampling_frequency
+            msg = (
+                f"{segment} is longer than the time series ({n_time_samples} samples, "
+                f"{duration:g} s at sampling_frequency={sampling_frequency:g} Hz), so no "
+                f"segment fits. Use segment_duration <= {duration} s or "
+                f"n_time_samples_per_segment <= {n_time_samples}."
+            )
+            raise ValueError(msg) from None
         self._segment_overlap = float(segment_overlap)
         # SciPy's historical 256-sample default does not scale with the
         # sampling rate, so at typical electrophysiology rates it yields a very
@@ -4675,7 +4771,7 @@ class MorletWavelet:
     smoothing_step : float, optional
         Step (seconds) between smoothing windows; defaults to ``smoothing_time``
         and requires it.
-    smoothing_frequency : int, default=1
+    n_smoothing_frequencies : int, default=1
         Odd number of adjacent requested frequency bins collected into each
         local estimate. Frequency boundaries are reflected, matching the
         boundary convention used by MNE's time-resolved spectral smoothing.
@@ -4685,7 +4781,7 @@ class MorletWavelet:
         discontinuities at the neighborhood boundary. The Hann weights are the
         interior of a symmetric Hann window two samples wider than the
         neighborhood, so every sample carries a non-zero weight (e.g.
-        ``smoothing_frequency=3`` weights the bins ``[0.5, 1, 0.5]``).
+        ``n_smoothing_frequencies=3`` weights the bins ``[0.5, 1, 0.5]``).
     padding_mode : {"constant", "reflect", "edge"}, default="constant"
         How the time series is extended before convolution. ``"constant"``
         (zero padding) preserves the historical transform.
@@ -4716,7 +4812,7 @@ class MorletWavelet:
         decimation: int = 1,
         smoothing_time: float | None = None,
         smoothing_step: float | None = None,
-        smoothing_frequency: int = 1,
+        n_smoothing_frequencies: int = 1,
         smoothing_kernel: Literal["boxcar", "hann"] = "boxcar",
         padding_mode: Literal["constant", "reflect", "edge"] = "constant",
         edge_mode: Literal["keep", "nan", "trim"] = "keep",
@@ -4767,8 +4863,11 @@ class MorletWavelet:
         ):
             msg = "smoothing_step requires smoothing_time and must be finite and positive."
             raise ValueError(msg)
-        if not is_positive_integer(smoothing_frequency) or smoothing_frequency % 2 == 0:
-            msg = "smoothing_frequency must be a positive odd integer."
+        if (
+            not is_positive_integer(n_smoothing_frequencies)
+            or n_smoothing_frequencies % 2 == 0
+        ):
+            msg = "n_smoothing_frequencies must be a positive odd integer."
             raise ValueError(msg)
         if smoothing_kernel not in {"boxcar", "hann"}:
             msg = "smoothing_kernel must be 'boxcar' or 'hann'."
@@ -4790,7 +4889,7 @@ class MorletWavelet:
         self.decimation = int(decimation)
         self.smoothing_time = smoothing_time
         self.smoothing_step = smoothing_step
-        self.smoothing_frequency = int(smoothing_frequency)
+        self.n_smoothing_frequencies = int(n_smoothing_frequencies)
         self.smoothing_kernel = smoothing_kernel
         self.padding_mode = padding_mode
         self.edge_mode = edge_mode
@@ -4867,6 +4966,7 @@ class MorletWavelet:
                     UserWarning,
                     stacklevel=stacklevel_outside_package(),
                 )
+        _warn_about_unusual_layout(data.shape)
 
     @property
     def frequencies(self) -> NDArray[np.floating]:
@@ -4924,7 +5024,7 @@ class MorletWavelet:
 
         Without smoothing the observation axis holds one coefficient per trial,
         and trials are independent realizations. With ``smoothing_time`` or
-        ``smoothing_frequency`` the axis also holds neighboring coefficients of
+        ``n_smoothing_frequencies`` the axis also holds neighboring coefficients of
         the same trial, which are strongly autocorrelated: the wavelet's
         Gaussian envelope (temporal standard deviation ``n_cycles / (2 pi f)``)
         correlates coefficients closer than a few standard deviations, and
@@ -4944,7 +5044,7 @@ class MorletWavelet:
             ``True`` only when the smoothing neighborhood is a single sample
             (no smoothing, or a one-sample window that merely decimates).
         """
-        return self._smoothing_samples * self.smoothing_frequency == 1
+        return self._smoothing_samples * self.n_smoothing_frequencies == 1
 
     @property
     def time_bins_are_independent(self) -> bool:
@@ -4985,7 +5085,7 @@ class MorletWavelet:
         (reflect, or edge for a single frequency) cannot drift between the
         validity mask and the coefficients it describes.
         """
-        frequency_half_width = self.smoothing_frequency // 2
+        frequency_half_width = self.n_smoothing_frequencies // 2
         if not frequency_half_width:
             return array[..., xp.newaxis]
         frequency_mode: Literal["reflect", "edge"] = (
@@ -4994,7 +5094,7 @@ class MorletWavelet:
         pad_width = [(0, 0)] * array.ndim
         pad_width[frequency_axis] = (frequency_half_width, frequency_half_width)
         padded = xp.pad(array, tuple(pad_width), mode=frequency_mode)
-        return _sliding_window(padded, self.smoothing_frequency, axis=frequency_axis)
+        return _sliding_window(padded, self.n_smoothing_frequencies, axis=frequency_axis)
 
     def _windowed_validity(self) -> BackendArray:
         """Strict validity of every time/frequency output neighborhood.
@@ -5033,7 +5133,7 @@ class MorletWavelet:
         """Time-by-frequency smoothing weights, shape (n_time_window, n_freq_window)."""
         time_weights = self._kernel_values(self._smoothing_samples, self.smoothing_kernel)
         frequency_weights = self._kernel_values(
-            self.smoothing_frequency, self.smoothing_kernel
+            self.n_smoothing_frequencies, self.smoothing_kernel
         )
         return time_weights[:, xp.newaxis] * frequency_weights[xp.newaxis, :]
 
@@ -5044,7 +5144,7 @@ class MorletWavelet:
         Returns
         -------
         observation_weights : array or None
-            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequency,
+            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequencies,
             n_frequencies, 1)``. ``None`` when every observation has equal weight
             (a uniform smoothing kernel without ``edge_mode="nan"`` masking), so
             :class:`Connectivity` uses its plain, unweighted expectation.
@@ -5056,7 +5156,7 @@ class MorletWavelet:
         shape = (
             len(self.time),
             self.n_trials,
-            self._smoothing_samples * self.smoothing_frequency,
+            self._smoothing_samples * self.n_smoothing_frequencies,
             len(self._frequencies),
             1,
         )
@@ -5071,7 +5171,7 @@ class MorletWavelet:
         Returns
         -------
         fourier_coefficients : array
-            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequency,
+            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequencies,
             n_frequencies, n_signals)``. The neighboring time samples and
             frequencies of each smoothing window occupy the taper axis, so
             :class:`Connectivity`'s trial/taper expectation (weighted by
@@ -5143,7 +5243,7 @@ class MorletWavelet:
         return windows.reshape(
             windows.shape[0],
             windows.shape[1],
-            self._smoothing_samples * self.smoothing_frequency,
+            self._smoothing_samples * self.n_smoothing_frequencies,
             windows.shape[4],
             windows.shape[5],
         )
@@ -5164,7 +5264,7 @@ class MorletWavelet:
             "nyquist_frequency": self.sampling_frequency / 2,
             "edge_mode": self.edge_mode,
             "padding_mode": self.padding_mode,
-            "smoothing_frequency": self.smoothing_frequency,
+            "n_smoothing_frequencies": self.n_smoothing_frequencies,
             "smoothing_kernel": self.smoothing_kernel,
             "smoothing_step": (
                 self._smoothing_step_samples * self.decimation / rate if smoothed else None
@@ -5285,7 +5385,7 @@ class VARSpectrum:
     gives the model's population connectivity, with no estimation error, for
     a fitted or a simulated model, and
     :func:`~spectral_connectivity.wrapper.connectivity_to_xarray` labels one
-    measure of it per call (:func:`~spectral_connectivity.multitaper_connectivity`
+    or more measures of it (:func:`~spectral_connectivity.multitaper_connectivity`
     estimates from a time series and does not take a transform). Fitting is
     left to other packages (see Examples).
 
@@ -5428,7 +5528,7 @@ class VARSpectrum:
     >>> round(float(connectivity.frequencies[np.argmax(power[0, :, 0])]), 1)  # Hz
     15.0
 
-    Labeled, for one measure per call:
+    Labeled (a list of measures gives a Dataset):
 
     >>> from spectral_connectivity.wrapper import connectivity_to_xarray
     >>> connectivity_to_xarray(var, "power", signal_names=["x"]).dims
@@ -5872,9 +5972,17 @@ def prepare_time_series(
 
     Already properly formatted (pass-through):
 
-    >>> # Epoched data from MNE or similar: 10 trials, 5 channels, 100 timepoints
+    >>> # 10 trials of 100 samples from 5 channels: (n_time, n_trials, n_channels)
     >>> epoched_data = np.random.default_rng(0).standard_normal((100, 10, 5))
     >>> result = prepare_time_series(epoched_data)
+    >>> result.shape
+    (100, 10, 5)
+
+    A 3-D array in another order is not reordered: transpose it first. MNE's
+    ``epochs.get_data()`` is (n_epochs, n_channels, n_times):
+
+    >>> mne_data = np.random.default_rng(0).standard_normal((10, 5, 100))
+    >>> result = prepare_time_series(mne_data.transpose(2, 0, 1))
     >>> result.shape
     (100, 10, 5)
 

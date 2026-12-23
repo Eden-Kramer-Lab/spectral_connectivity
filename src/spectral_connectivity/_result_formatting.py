@@ -235,9 +235,23 @@ def _connectivity_result_to_xarray(
     }
     signal_coordinates.update(source_extras)
     signal_coordinates.update(target_extras)
+    # The channel axis of the spatial weights (global-coherence vectors,
+    # component filters and patterns) and of group membership.
+    channel_coordinates: dict[str, Any] = {
+        "signal": ("signal", signal_labels, {"long_name": "Signal"}),
+        **{
+            f"signal_{name}": ("signal", values, attrs)
+            for name, (values, attrs) in extra_signal_coordinates.items()
+        },
+    }
     measure_attrs = {
         **attrs,
-        **_measure_attrs(method, None if signal_metadata is None else signal_metadata.units),
+        **_measure_attrs(
+            method,
+            None if signal_metadata is None else signal_metadata.units,
+            scale_as_given=connectivity.is_one_sided
+            and shared_attrs.get("transform") == "external_fourier",
+        ),
     }
 
     if output_kind in {"pairwise", "power"}:
@@ -439,8 +453,7 @@ def _connectivity_result_to_xarray(
         dataset_coordinates = {
             **base_coordinates,
             "component": ("component", np.arange(n_components), {"long_name": "Component"}),
-            "source": signal_coordinates["source"],
-            **source_extras,
+            **channel_coordinates,
         }
         return xr.Dataset(
             {
@@ -456,7 +469,7 @@ def _connectivity_result_to_xarray(
                 "global_coherence_vectors": xr.DataArray(
                     vectors,
                     coords=dataset_coordinates,
-                    dims=("time", "frequency", "source", "component"),
+                    dims=("time", "frequency", "signal", "component"),
                     attrs={**attrs, "long_name": "Global coherence spatial vectors"},
                 ),
             },
@@ -505,12 +518,7 @@ def _connectivity_result_to_xarray(
                 {"long_name": "Target group of the connection"},
             ),
             "side": ("side", ["source", "target"], {"long_name": "Side of the connection"}),
-            "signal": ("signal", signal_labels, {"long_name": "Signal"}),
             "group": ("group", numerical_result.group_labels, {"long_name": "Signal group"}),
-        }
-        signal_extras = {
-            f"signal_{name}": ("signal", values, attrs)
-            for name, (values, attrs) in extra_signal_coordinates.items()
         }
         data_vars = {
             name: xr.DataArray(
@@ -533,8 +541,7 @@ def _connectivity_result_to_xarray(
                 numerical_result.group_membership,
                 coords={
                     "group": component_coordinates["group"],
-                    "signal": component_coordinates["signal"],
-                    **signal_extras,
+                    **channel_coordinates,
                 },
                 dims=("group", "signal"),
                 # Shared by every group measure of a merged result, so it
@@ -560,10 +567,9 @@ def _connectivity_result_to_xarray(
                 "connection_source_group",
                 "connection_target_group",
                 "side",
-                "signal",
             )
         }
-        projection_coordinates.update(signal_extras)
+        projection_coordinates.update(channel_coordinates)
         if numerical_result.filters is not None:
             data_vars[f"{name}_filters"] = xr.DataArray(
                 numerical_result.filters,

@@ -74,11 +74,11 @@ The migration guide for code written against 2.x is
   time now works with the debiased phase-lag measures, pairwise phase
   consistency, and `delay`/`group_delay`, counting each frequency's valid
   bins; it raised `ValueError` before.
-- `coherence_significance_pvalue` takes one count per estimate, an array
+- `coherence_significance_p_value` takes one count per estimate, an array
   that broadcasts against the coherency (such as
   `n_valid_observations[..., np.newaxis, np.newaxis]`); it used to reject an
   array. Every statistics function that takes a count of observations
-  (`coherence_significance_pvalue`, `coherence_fisher_z_transform`,
+  (`coherence_significance_p_value`, `coherence_fisher_z_transform`,
   `coherence_bias`, `power_confidence_intervals`, `power_fisher_z_transform`,
   `power_bias`, `power_variance`) reads an array of counts the same way: an
   entry below the fewest observations the statistic needs (2 for the
@@ -156,7 +156,8 @@ The migration guide for code written against 2.x is
   single trial, that window is not tested (NaN p-values, with a warning) and
   is in no family's maximum, and weights that leave every bin fewer than 2
   are refused. The warning about few distinct conjugations counts the
-  tested bin with fewest units.
+  tested bin with fewest units, and names the `fwer_axis` that separates
+  the time windows where that keeps such bins out of the other bins' families.
 - `Connectivity` takes and exposes `half_bandwidth`, which
   `Connectivity.from_transform` reads from a transform's optional
   `half_bandwidth` attribute; `Multitaper.half_bandwidth` is
@@ -352,6 +353,14 @@ The migration guide for code written against 2.x is
   keyword and position, only count the components returned.
   `canonical_coherence` keeps its released signature and gains no tuning
   setting.
+- The new settings of `Multitaper` (from `fft_workers` on) and `Connectivity`
+  (from `minimum_phase_max_iterations` on) are keyword-only, as are both
+  `minimum_phase_*` settings of `Connectivity.from_transform`. `Multitaper`'s
+  13 released parameters keep their positions.
+- `SurrogateTestResult`, `HarmonicFTestResult`,
+  `MultivariateConnectivityResult`, and `MeasureInfo` take their fields by
+  keyword only, so a later release can add fields anywhere. The first three
+  hold arrays and compare by identity (`==` is `is`); compare their arrays.
 - `Connectivity.clear_cache()` releases the intermediates cached for reuse
   across measures (cross-spectral matrix, power, phase-lag moments, and the
   minimum-phase factorization with the Granger quantities derived from it) so
@@ -376,7 +385,8 @@ The migration guide for code written against 2.x is
   properties.
 - Morlet transforms now expose strict time-frequency edge validity and support
   constant/reflect/edge convolution padding, keep/NaN/trim edge policies,
-  adjacent-frequency smoothing, and boxcar or Hann time-frequency kernels.
+  smoothing over `n_smoothing_frequencies` adjacent frequencies, and boxcar
+  or Hann time-frequency kernels.
   Connectivity expectations consume the local weights directly, and xarray
   results carry the `valid_time_frequency` mask alongside their labeled time
   and frequency coordinates.
@@ -399,9 +409,10 @@ The migration guide for code written against 2.x is
   coherence phase only 0 or pi. `Connectivity`, `Connectivity.from_transform`,
   and `fourier_connectivity` reject `is_one_sided`,
   `observations_are_independent`, and `time_bins_are_independent` values that
-  are not booleans (e.g. `"False"`, `None`, 0, or a transform's flag written as
+  are not booleans (e.g. `"False"`, 0, or a transform's flag written as
   a method), which `bool()` would misread; NumPy bools and 0-d boolean arrays
-  are accepted. `from_transform` does not take an `AttributeError` raised
+  are accepted, and `Connectivity(is_one_sided=None)`, the default, leaves it
+  undeclared. `from_transform` does not take an `AttributeError` raised
   inside a capability property for the attribute's absence.
 - Multitaper `taper_weighting` supports historical uniform weighting,
   eigenvalue weighting, and Thomson adaptive frequency/signal-specific
@@ -519,7 +530,7 @@ The migration guide for code written against 2.x is
   complex mean, or integral) that made each value, and the range, sign
   convention, `quantity`, and `diagonal_policy`, which hold of the band values,
   are kept.
-- The docstring of each of the 35 `Connectivity` measures has a runnable
+- The docstring of every `Connectivity` measure has a runnable
   example (the deprecated `coherence_magnitude` alias has none), and every
   directed measure states its array orientation.
 - A doctested guide for AI coding assistants (`docs/llm_guide.md`) covers the
@@ -565,7 +576,8 @@ The migration guide for code written against 2.x is
   measures carries only the shared provenance.
 - The xarray interfaces now expose every built-in nonstandard result contract:
   group-pair matrices, exact CaCoh/rich MIC components with filters, patterns,
-  and membership, delay candidates, global-coherence scores/vectors,
+  and membership, delay candidates, global-coherence scores/vectors (the
+  vectors over a `signal` axis, like the filters and patterns),
   group-delay quantities, and frequency-reduced phase-slope matrices.
 - Wrapper results carry descriptive time/frequency metadata plus NetCDF-safe
   measure, package-version, backend, expectation, transform, and method-argument
@@ -674,19 +686,19 @@ The migration guide for code written against 2.x is
   labelled by `Connectivity.frequencies`, like every other measure; 2.x
   returned every bin of the two-sided transform, labelled by
   `all_frequencies`. For a real signal the negative bins repeat the
-  non-negative ones (the same fractions, conjugated vectors), and the
-  non-negative bins are unchanged, so code that sliced
-  `[..., :len(conn.frequencies), :]` gets the same values. Until 3.2 a call on
-  two-sided coefficients emits a `SidednessWarning` once per session.
-  The results of `multitaper_connectivity` and `connectivity_to_xarray` were
-  already trimmed so; they are unchanged and do not warn. Since the negative
+  non-negative ones (the same values, conjugated vectors), so code that sliced
+  `[..., :len(conn.frequencies), :]` gets the same bins (their values are now
+  fractions of the total power; see the migration guide). Until 3.2 a call on
+  two-sided coefficients emits a `SidednessWarning` once per session. `multitaper_connectivity` and
+  `connectivity_to_xarray`, which raised `ValueError` for this measure in 2.x,
+  return the same bins and do not warn. Since the negative
   bins are no longer decomposed, NaN or Inf coefficients confined to them no
   longer raise the `ValueError` described under Fixed.
 - `Connectivity.global_coherence` follows `expectation_type` for the settings
   that average the tapers: it decomposes the cross-spectral matrix averaged
   over the same axes as the other measures, with the kept axes leading the
-  result in the same order. The default, `"trials_tapers"`, gives the same
-  values as before (each window's trials and tapers); `"time_trials_tapers"`
+  result in the same order. The default, `"trials_tapers"`, decomposes what
+  2.x did (each window's trials and tapers); `"time_trials_tapers"`
   pools every window, trial, and taper into one value per frequency, the
   estimand of Chronux `CrossSpecMatc`'s `Ctot` on non-overlapping windows;
   `"time_tapers"` gives one value per trial; and `"tapers"` one per window and
@@ -731,13 +743,10 @@ The migration guide for code written against 2.x is
   pairwise spectral Granger and its subset form, the directed transfer
   function, directed coherence, (generalized) partial directed coherence, and
   the direct directed transfer function returned `[..., target, source]`.
-  `np.swapaxes(old, -1, -2)` gives stored 2.x arrays the new orientation. It
-  reproduces the 3.0 values of pairwise Granger, DTF, PDC, and generalized PDC
-  only where the FFT length was odd and there were at least as many
-  observations as signals: on an even FFT length every directed value changed
-  (see Fixed), directed coherence and the direct DTF changed in value
-  regardless, and with fewer observations than signals the transfer-function
-  measures are now `NaN` (see the migration guide).
+  `np.swapaxes(old, -1, -2)` gives stored 2.x arrays the new orientation, not
+  the 3.0 values: the corrections to the Wilson factorization changed every
+  directed measure (see Fixed), and with fewer observations than signals the
+  transfer-function measures are now `NaN` (see the migration guide).
 - The array backend is selected once, in `spectral_connectivity._backend`,
   instead of in each module: an unrecognized `SPECTRAL_CONNECTIVITY_ENABLE_GPU`
   value now warns (2.x silently used the CPU), and the "Using CPU/GPU" message
@@ -749,8 +758,9 @@ The migration guide for code written against 2.x is
   when unknown),
   `band_lower`/`band_upper` coordinates after band reduction, and an input
   DataArray's per-signal coordinates, with their attrs, as
-  `source_<name>`/`target_<name>`. The package's coordinates (including band
-  names and edges and component connection labels) carry a `long_name`.
+  `source_<name>`/`target_<name>` (`signal_<name>` on a `signal` axis). The
+  package's coordinates (including band names and edges and component
+  connection labels) carry a `long_name`.
   `frequency_band_reduce` takes `circular=` and infers circular averaging
   from `units="rad"`. Large array input attributes are summarized by shape.
 
@@ -814,7 +824,7 @@ The migration guide for code written against 2.x is
   warning. The docstrings state the intervals' measured limits: they are not
   tests of nonzero coherence (at zero true coherence the `fisher_squared`
   interval excludes 0 in 11-15% of datasets with five or more observations, 6%
-  with three and 9% with four; use `statistics.coherence_significance_pvalue`,
+  with three and 9% with four; use `statistics.coherence_significance_p_value`,
   the exact zero-coherence null), PLV intervals under-cover at high PLV, and
   circular intervals under-cover at weak coherence. The Fisher saturation
   warning counts every estimate the transform pins at 1 (to machine precision,
@@ -877,7 +887,7 @@ The migration guide for code written against 2.x is
   Benjamini-Hochberg corrected at that false discovery rate over every bin,
   pair, and window of the call, keeping each pair's largest contiguous run of
   at least 3 independent significant bins. The values are unchanged.
-- `coherence_significance_pvalue` and `coherence_fisher_z_transform` say that
+- `coherence_significance_p_value` and `coherence_fisher_z_transform` say that
   they take coherency (`Connectivity.coherency()`) or its magnitude, not
   `magnitude_squared_coherence()`. Both square or read the absolute value of
   their input, so magnitude-squared coherence gives wrong p-values or z-scores
@@ -892,7 +902,7 @@ The migration guide for code written against 2.x is
   wrapper's docstring named the axes `(n_times, n_trials, n_channels)`. An
   array in the other order cannot be detected, so it is analyzed with trials
   and signals exchanged.
-- The examples of `coherence_significance_pvalue` and
+- The examples of `coherence_significance_p_value` and
   `power_confidence_intervals` start from a time-resolved `Connectivity`:
   they pass its `n_observations`, reshape `real_valued_frequencies` to
   broadcast against the coherency or power (so 0 Hz and Nyquist get their own
@@ -979,8 +989,8 @@ is removed in 4.0.
   succeeds, so a call rejected for another reason raises only its error.
 - `Connectivity.from_multitaper`: use `Connectivity.from_transform`, the
   canonical constructor for any spectral transform. The old name takes the
-  same arguments (including its `multitaper_instance` keyword) and builds the
-  same instance; it warns once, at the line that called it. Neither name calls
+  same arguments (including its `multitaper_instance` keyword, and the
+  `minimum_phase_*` settings by position too) and builds the same instance; it warns once, at the line that called it. Neither name calls
   the other: a subclass overriding `from_multitaper` keeps working when called
   by that name and warns at its own call to `super().from_multitaper`, but
   `from_transform` does not go through such an override, and
@@ -1070,11 +1080,11 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 - Every observation count of the statistics helpers is checked the same way,
   so the same bad count gets the same message, naming the argument, the
   counts it takes, and `Connectivity.n_observations`: `coherence_bias`,
-  `power_bias`, `power_variance`, `coherence_significance_pvalue`,
+  `power_bias`, `power_variance`, `coherence_significance_p_value`,
   `power_confidence_intervals`, and both counts of
   `coherence_fisher_z_transform` and `power_fisher_z_transform`. A single
   count the formula cannot use raises a `ValueError`, as
-  `coherence_significance_pvalue` already did: `coherence_bias` needs at
+  `coherence_significance_p_value` already did: `coherence_bias` needs at
   least 2 (it returned -0.5 for 0 and divided by zero for 1), and the power
   helpers at least 1 (0 hit the digamma and trigamma poles); in an array of
   counts such an entry gives NaN (see Added). A non-finite or fractional count
@@ -1083,7 +1093,7 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   None raises a `TypeError`: `power_bias(True)` and
   `power_confidence_intervals(True)` read `True` as 1 observation,
   `coherence_bias(True)` divided by zero, and
-  `coherence_significance_pvalue(c, True)` raised a `ValueError` about
+  `coherence_significance_p_value(c, True)` raised a `ValueError` about
   needing 2. `n_obs2` may be 0 (a one-sample test) as before, and the
   messages say so ("n_obs2 must be a finite integer >= 2, or 0 for a
   one-sample test, got 1."). An array of counts, one per estimate (as an
@@ -1092,7 +1102,7 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   count of `power_confidence_intervals`, where 0 in `n_obs2` means no second
   sample for that estimate; all but `coherence_fisher_z_transform`'s `n_obs1`
   raised NumPy's "truth value of an array is ambiguous" for one.
-  `coherence_significance_pvalue` takes a single count, and says so for an
+  `coherence_significance_p_value` takes a single count, and says so for an
   array, because its real-valued bins use one count for the call.
 - *Unreleased:* `simulate_shared_oscillation` raises a `ValueError` naming
   the frequency and the Nyquist frequency when `frequency` is negative or not
@@ -1221,7 +1231,7 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   that is not boolean or does not broadcast raises. `group_delay` and `delay`
   apply it themselves, testing those bins against the real zero-coherence
   null, so their results at 0 Hz and Nyquist can change.
-- *Unreleased:* `coherence_significance_pvalue` takes the same `real_valued`
+- *Unreleased:* `coherence_significance_p_value` takes the same `real_valued`
   mask and uses the real null `Beta(1/2, (n - 1) / 2)` for squared coherence
   there: with five observations the complex null had rejected 10% of
   independent pairs at a nominal 5%. `coherence_fisher_z_transform` and
@@ -1501,6 +1511,9 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   (`power` returns float32 for complex64 Fourier coefficients passed directly
   to `Connectivity`, as in 2.x; `Multitaper` uses float64 tapers, so its
   coefficients and power are double precision whatever the input dtype.)
+- `coherency`, `coherence_magnitude` (now `magnitude_squared_coherence`),
+  `coherence_phase`, and `imaginary_coherence` are `NaN`, with a `UserWarning`,
+  for a pair with a dead channel, where they are undefined (2.x: 0).
 - On a pair with a dead channel, `debiased_squared_phase_lag_index` is 0
   (2.x: `-1/(n-1)`) and `debiased_squared_weighted_phase_lag_index` is 0 (2.x:
   `NaN`); the phase-locking value and pairwise phase consistency stay `NaN`
@@ -1514,8 +1527,11 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   observations (`coherence_fisher_z_transform` used its `n_obs2=0` default as a
   sample size), so `group_delay` returned `NaN` delays and slopes and `delay`
   only the constants `2πk` between signals; the one-sample z-score now has no
-  second-sample terms. Undefined p-values are excluded consistently from BH and
-  Bonferroni families.
+  second-sample terms.
+- `adjust_for_multiple_comparisons`, `Benjamini_Hochberg_procedure`, and
+  `Bonferroni_correction` leave NaN p-values out of the family they correct
+  for. 2.x counted them as tests, so with NaN p-values more of the others can
+  now be significant.
 - Statistical helpers validate confidence levels, spectra, firing rates,
   p-values, correction methods, and, in the z-transforms and
   `power_confidence_intervals`, observation counts (`coherence_bias`,
@@ -1895,6 +1911,60 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   list) raises a `TypeError` naming `n_tapers` and the integer it takes,
   where it raised NumPy's `ufunc 'isfinite'` error. A NumPy integer or a 0-d
   array is still accepted, and `n_tapers=True` keeps its `ValueError`.
+- *Unreleased:* `multitaper_connectivity`, `fourier_connectivity`, and
+  `connectivity_to_xarray` check `frequency_reduction` before computing
+  anything. Without `frequency_bands` they accepted any value, and
+  `frequency_reduction="integral"` returned the density unintegrated; it now
+  raises a `ValueError` asking for `frequency_bands`.
+- `Multitaper` and `multitaper_connectivity` (and the new transforms) also
+  warn that the axes may be in the wrong order when there are at least 10
+  trials per time sample. Twenty trials of 2000 samples from 3 signals given
+  as `(trials, time, signals)` were read as 2000 trials of 20 samples and gave
+  a plausible coherence without a message. Ordinary epochs stay below that
+  ratio (500 trials of 200 samples have 2.5); many trials of very few samples
+  can exceed it, and the warning can then be ignored. The warning, and the
+  error for a recording too short for its window, now show the transpose for
+  each likely order: `time_series.T`, which the warning suggested, turns MNE's
+  `(epochs, channels, times)` into `(times, channels, epochs)`, which has
+  trials and signals swapped and no longer warns. `multitaper_connectivity`
+  gives neither for a DataArray, whose axes it orders by name. The
+  `prepare_time_series` example no longer says that MNE epochs are already in
+  this package's order.
+- *Unreleased:* One-sided coefficients given without their frequencies raise a
+  `ValueError` that shows how to compute them
+  (`np.fft.rfftfreq(n_fft_samples, 1 / sampling_frequency)`): in
+  `Connectivity(..., is_one_sided=True)`, in
+  `fourier_connectivity(..., is_one_sided=True)`, and from a one-sided
+  transform whose `frequencies` is `None`. They were labeled
+  `linspace(0, 0.5, n_bins)`, the grid of an even FFT length, so for an odd one
+  every bin above 0 Hz was labeled too high. Assigning a one-sided instance's
+  `fourier_coefficients` an array with another number of bins, which reset its
+  frequencies to that grid with a warning, raises too.
+- `Connectivity(coefficients)` with neither `frequencies` nor `is_one_sided`
+  warns when the coefficients look like `np.fft.rfft` output, which it reads
+  as a two-sided FFT: of the 501 bins of a 1000-sample `rfft` it returns 251,
+  as 2.0.1 did, and labels them at about twice their frequency. The sign is a real first bin
+  (0 Hz of real signals) without the conjugate symmetry of a full FFT of real
+  signals. The FFT of complex-valued signals and simulated complex
+  coefficients do not warn unless that bin is real too (set to zero, say);
+  neither do wavelet coefficients, which nothing tells from those. Assigning
+  such coefficients to an instance without declared frequencies or sidedness
+  warns as well. Pass `is_one_sided=True` with
+  `frequencies`, or `is_one_sided=False` to silence the warning.
+- *Unreleased:* `power` and `cross_spectral_density` of one-sided coefficients
+  given to `fourier_connectivity` no longer claim to be a one-sided power
+  spectral density: their `long_name` and `interpretation` say that the scale
+  is that of the coefficients, which are used as given. Plain `np.fft.rfft`
+  output gives half the power of the full FFT of the same data between 0 Hz
+  and Nyquist (an integral of 0.50 against 0.99 for unit-variance noise); the
+  values are unchanged, and the docstring and the cookbook give the scaling a
+  density needs (`sqrt(2)` at those bins). The labels of `MorletWavelet` and
+  the other transforms, whose coefficients are scaled, are unchanged, and a
+  custom one-sided transform is still taken to scale its own.
+- *Unreleased:* `Welch` given a segment longer than the time series raises a
+  `ValueError` naming `segment_duration` and `n_time_samples_per_segment`,
+  where it named `n_time_samples_per_window` and `time_window_duration`,
+  which `Welch` does not take.
 
 ### Performance
 

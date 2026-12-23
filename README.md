@@ -109,6 +109,7 @@ from spectral_connectivity.simulate import simulate_shared_oscillation
 sampling_frequency = 500  # samples per second, in Hz
 
 # Your data goes in an array shaped (n_time_samples, n_trials, n_signals).
+# (MNE epochs: epochs.get_data().transpose(2, 0, 1).)
 # Here: 20 trials of 10 s (5000 samples) from 4 signals. Signals a, b, and c
 # share a 10 Hz oscillation; d is noise only.
 time_series = simulate_shared_oscillation(
@@ -325,7 +326,8 @@ group measures use `source_group`/`target_group`; CaCoh and rich MIC use
 `connection_source_group` or `connection_target_group`), and `signal` plus
 group-membership metadata;
 delay exposes a `candidate` axis; global coherence returns score and vector
-variables; and group delay returns delay, slope, and correlation variables.
+variables, the vectors over `signal`; and group delay returns delay, slope, and
+correlation variables.
 `frequency_range=(low, high)` includes both endpoints. Phase slope, group delay,
 and delay consume only those bins; phase slope and group delay are already
 frequency-reduced, so `frequency_bands` and `frequency_decimation` leave them
@@ -356,7 +358,7 @@ wavelet = MorletWavelet(
     sampling_frequency,
     frequencies=[4, 8, 16, 32],
     smoothing_time=0.5,
-    smoothing_frequency=3,
+    n_smoothing_frequencies=3,
     smoothing_kernel="hann",
     padding_mode="reflect",
     edge_mode="nan",

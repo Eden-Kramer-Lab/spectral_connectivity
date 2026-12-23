@@ -54,15 +54,19 @@ from spectral_connectivity._result_formatting import (
     _connectivity_result_to_xarray,
 )
 from spectral_connectivity.connectivity import (
+    _CONJUGATE_ASYMMETRY_LIMIT,
     _MIGRATION_GUIDE_URL,
     _ORIENTATION_WARNING_PREFIX,
     _SILENCE_ORIENTATION_WARNING,
     Connectivity,
     DirectedOrientationWarning,
+    _conjugate_asymmetry,
+    _one_sided_without_frequencies,
     _select_measure_frequencies,
 )
 from spectral_connectivity.transforms import (
     Multitaper,
+    _axes_ordered_by_name,
     _is_recording_too_short,
     _transposed_layout_error,
 )
@@ -101,7 +105,7 @@ DEFAULT_METHODS: tuple[str, ...] = tuple(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MeasureInfo:
     """A single connectivity measure the high-level wrapper can compute.
 
@@ -616,6 +620,7 @@ def _check_measure_settings(
     transform_settings_hint: str,
     frequency_decimation: int = 1,
     frequency_bands: Mapping[str, tuple[float, float]] | None = None,
+    frequency_reduction: Literal["mean", "integral"] = "mean",
 ) -> None:
     """Reject a measure setting before any spectral work.
 
@@ -643,6 +648,7 @@ def _check_measure_settings(
         settings,
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     measure_settings = {key: value for key, value in settings.items() if key != "group_labels"}
     if "power" in methods and _requests_two_sided_density(measure_settings):
@@ -748,7 +754,8 @@ def connectivity_to_xarray(
         Reduce the selected bins into named bands, as in
         :func:`multitaper_connectivity`.
     frequency_reduction : {"mean", "integral"}, default="mean"
-        Band reduction, as in :func:`multitaper_connectivity`.
+        Band reduction, as in :func:`multitaper_connectivity`; ``"integral"``
+        needs ``frequency_bands``.
     connectivity_kwargs : mapping, optional
         Settings for the measure, e.g. ``{"pairs": [(0, 1)]}`` for
         ``subset_pairwise_spectral_granger_prediction`` or
@@ -829,6 +836,7 @@ def connectivity_to_xarray(
         ),
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     group_labels, measure_settings = _resolve_group_labels(
         methods, measure_settings, group_labels
@@ -1523,7 +1531,8 @@ def multitaper_connectivity(
         intervals on band values, use
         ``Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)``.
     frequency_reduction : {"mean", "integral"}, default="mean"
-        Band reduction. Integration is restricted to ``power`` and
+        Band reduction; ``"integral"`` without ``frequency_bands`` raises
+        ``ValueError``. Integration is restricted to ``power`` and
         ``cross_spectral_density``, where it yields band power/covariance;
         adjacent band integrals add up to their union without counting a
         shared edge bin twice (see :func:`frequency_band_reduce`). A band
@@ -1642,8 +1651,9 @@ def multitaper_connectivity(
     ``units``, and ``"(<units>)^2"`` once integrated over a band). Power and
     cross-spectral density omit ``units`` when input units are unknown. Non-index
     coordinates on an input DataArray's signal dimension (e.g. ``region``) are
-    carried as ``source_<name>``/``target_<name>`` with their attrs unchanged,
-    so those attrs must be NetCDF-serializable to save the result.
+    carried as ``source_<name>``/``target_<name>`` (``signal_<name>`` on a
+    ``signal`` axis) with their attrs unchanged, so those attrs must be
+    NetCDF-serializable to save the result.
 
     Each measure variable also records how to read it, from the same record
     :func:`list_measures` returns: ``interpretation``, ``sign_convention``
@@ -1660,7 +1670,8 @@ def multitaper_connectivity(
 
     ``power`` has a ``source`` axis, the one it shares with the pairwise
     measures in a Dataset; component filters and patterns index channels
-    along ``signal`` because they cover both sides of a connection. Use
+    along ``signal`` because they cover both sides of a connection, and
+    ``global_coherence_vectors`` because they have no sides. Use
     ``power.rename(source="signal")`` for a standalone channel axis.
 
     Real-valued results write with any NetCDF engine (booleans are stored as
@@ -1772,6 +1783,7 @@ def multitaper_connectivity(
         ),
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     group_labels, connectivity_kwargs = _resolve_group_labels(
         method, connectivity_kwargs, group_labels
@@ -1808,6 +1820,8 @@ def multitaper_connectivity(
         )
     if time_series_data.ndim == 2:
         time_series_data = time_series_data[:, np.newaxis, :]
+    # A DataArray's axes were put in order by name (see _unwrap_xarray_input).
+    token = _axes_ordered_by_name.set(signal_metadata is not None)
     try:
         m = Multitaper(
             time_series=time_series_data,
@@ -1825,12 +1839,12 @@ def multitaper_connectivity(
         # takes 2-D too.
         if not _is_recording_too_short(error.__cause__):
             raise
-        n_time, _, n_signals = time_series_data.shape
         raise _transposed_layout_error(
-            n_time,
-            n_signals,
+            time_series_data.shape,
             "(n_time_samples, n_trials, n_signals) or (n_time_samples, n_signals)",
         ) from error.__cause__
+    finally:
+        _axes_ordered_by_name.reset(token)
     # Check the signal count and missing labels before Connectivity.from_transform
     # runs the FFT. The constructor has validated the input shape, so m.n_signals
     # is the true signal count.
@@ -2083,6 +2097,17 @@ def fourier_connectivity(
     ``"trials_tapers"``; use :class:`Connectivity` directly for expectations
     that retain trial/taper axes or average over time.
 
+    ``power`` and ``cross_spectral_density`` have the scale of the coefficients;
+    normalized measures such as coherence do not depend on it. For a power
+    spectral density divide ``fft(window * x)`` by ``sqrt(sampling_frequency)``,
+    with a unit-energy window (``sum(window**2) == 1``; ``1 / sqrt(n)`` for none).
+    Two-sided coefficients are then folded into the one-sided density. One-sided
+    coefficients are used as given, without doubling, so for a one-sided density
+    multiply every bin except 0 Hz and, for an even FFT length, the last
+    (Nyquist) by ``sqrt(2)``; unscaled, those bins have half the power that the
+    full FFT of the same data gives. Their results' ``interpretation`` says that
+    the scale is that of the coefficients.
+
     Parameters
     ----------
     fourier_coefficients : array or xarray.DataArray
@@ -2100,7 +2125,9 @@ def fourier_connectivity(
         ``units="cycles/sample"``. Its ``units`` must be a spelling of Hz or
         cycles/sample (e.g. ``"Hertz"``, ``"1/s"``, ``"s-1"``, ``"cycles/s"``,
         ignoring case and whitespace) or empty; convert other units first.
-        Without either, bins are labeled in normalized cycles/sample.
+        Without either, the bins of a two-sided spectrum are labeled in
+        normalized cycles/sample, and one-sided coefficients
+        (``is_one_sided=True``) raise ``ValueError``.
     time : array, shape (n_time,), optional
         Center time of each window in seconds; defaults to window indices.
         Taken from the DataArray time coordinate when not given, including a
@@ -2131,8 +2158,9 @@ def fourier_connectivity(
     is_one_sided : bool, optional
         Declare whether the coefficients cover only non-negative frequencies.
         When no frequency coordinate is available the sidedness cannot be
-        inferred: pass ``True`` for one-sided input (e.g. ``rfft`` output) or
-        ``False`` for a full FFT-order spectrum. ``False`` is honored as a
+        inferred: pass ``False`` for a full FFT-order spectrum. ``True`` (e.g.
+        for ``rfft`` output) needs ``frequencies``, because the number of bins
+        does not give them. ``False`` is honored as a
         declaration, so measures that require a two-sided spectrum run on the
         coefficients as given; they warn if the coefficients are not
         conjugate-symmetric, as the FFT of real-valued signals is, because
@@ -2171,7 +2199,8 @@ def fourier_connectivity(
         ``group_delay``. For confidence intervals on band values, use
         ``Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)``.
     frequency_reduction : {"mean", "integral"}, default="mean"
-        Within-band reduction used with ``frequency_bands``.
+        Within-band reduction used with ``frequency_bands``, which
+        ``"integral"`` needs.
     time_dim, trial_dim, taper_dim, frequency_dim, signal_dim : hashable, optional
         DataArray dimension names for each axis role, when they cannot be
         inferred from common names.
@@ -2242,12 +2271,14 @@ def fourier_connectivity(
                 "fourier_connectivity received no frequency coordinate and no "
                 "is_one_sided flag; assuming a two-sided spectrum in standard "
                 "FFT order. For rfft or wavelet coefficients (non-negative "
-                "frequencies only) pass is_one_sided=True, otherwise "
-                "is_one_sided=False to silence this warning.",
+                "frequencies only) pass is_one_sided=True and frequencies, "
+                "otherwise is_one_sided=False to silence this warning.",
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
             )
-        one_sided = bool(is_one_sided) if is_one_sided is not None else False
+        if is_one_sided:
+            raise _one_sided_without_frequencies()
+        one_sided = False
 
     # No default measure needs a two-sided spectrum, so the defaults suit any input.
     # The request and its settings are checked before the coefficients are copied.
@@ -2260,6 +2291,7 @@ def fourier_connectivity(
         transform_settings_hint="set it on the transform that produced fourier_coefficients",
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
+        frequency_reduction=frequency_reduction,
     )
     group_labels, connectivity_kwargs = _resolve_group_labels(
         methods, connectivity_kwargs, group_labels
@@ -2292,17 +2324,6 @@ def fourier_connectivity(
         # two-sided with is_one_sided=False; other directional measures such as
         # dPLI and PSI remain valid on one-sided coefficients.
         two_sided_methods = [name for name in methods if _requires_two_sided(name)]
-        if two_sided_methods and one_sided:
-            # The caller already declared one-sided input, so no frequency vector
-            # would enable Wilson factorization -- give the accurate reason.
-            msg = (
-                f"Measures {sorted(set(two_sided_methods))} require a full "
-                "two-sided spectrum in standard FFT order. One-sided transforms "
-                "(is_one_sided=True) support functional connectivity measures but "
-                "not Wilson-factorized measures. Request only one-sided-compatible "
-                "measures, or supply full two-sided coefficients."
-            )
-            raise ValueError(msg)
         if two_sided_methods and is_one_sided is None:
             msg = (
                 f"Measures {sorted(set(two_sided_methods))} require a full "
@@ -2315,27 +2336,20 @@ def fourier_connectivity(
             raise ValueError(msg)
         if two_sided_methods and is_one_sided is not None:
             # The declaration is trusted here, so check what it implies for real
-            # signals: bin k is the conjugate of bin -k (FFT order). Measured
-            # relative residuals: <= 4e-16 for FFTs of real noise in complex128
-            # and <= 2e-7 in complex64 (up to 65536 bins), versus 1.3-1.45 for
-            # rfft output declared two-sided and for complex-valued signals. A
-            # threshold of 1e-3 leaves over three orders of magnitude on each side.
-            positive_bins = coefficient_data[..., 1:, :]
-            mirrored_bins = coefficient_data[..., :0:-1, :].conj()
-            asymmetry = float((abs(positive_bins - mirrored_bins) ** 2).sum()) ** 0.5
-            scale = float((abs(positive_bins) ** 2).sum()) ** 0.5
-            if asymmetry > 1e-3 * scale:
+            # signals: bin k is the conjugate of bin -k (FFT order).
+            asymmetry = _conjugate_asymmetry(coefficient_data)
+            if asymmetry > _CONJUGATE_ASYMMETRY_LIMIT:
                 warnings.warn(
                     "The Fourier coefficients declared two-sided (is_one_sided="
                     "False) are not conjugate-symmetric along the frequency axis "
-                    f"(relative residual {asymmetry / scale:.2g}), as the FFT of "
+                    f"(relative residual {asymmetry:.2g}), as the FFT of "
                     "real-valued signals is. This happens when one-sided "
                     "coefficients (e.g. rfft or wavelet output) are declared "
                     f"two-sided, and then {sorted(set(two_sided_methods))}, which "
                     "require a two-sided spectrum, are wrong; or when the signals "
-                    "are complex-valued. Pass is_one_sided=True for one-sided "
-                    "coefficients and request only one-sided-compatible measures, "
-                    "or pass the full two-sided FFT of real-valued signals.",
+                    "are complex-valued. Pass is_one_sided=True and frequencies for "
+                    "one-sided coefficients and request only one-sided-compatible "
+                    "measures, or pass the full two-sided FFT of real-valued signals.",
                     UserWarning,
                     stacklevel=stacklevel_outside_package(),
                 )

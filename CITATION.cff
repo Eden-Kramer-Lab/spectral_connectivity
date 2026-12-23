@@ -1,7 +1,8 @@
 cff-version: 1.1.0
 message: "If you use this software, please cite it as below."
 title: 'Eden-Kramer-Lab/spectral_connectivity'
-doi: 10.5281/zenodo.10023078
+# Zenodo's DOI for all versions, so a release needs no DOI change here.
+doi: 10.5281/zenodo.1011052
 authors:
   - family-names: Denovellis
     given-names: Eric
