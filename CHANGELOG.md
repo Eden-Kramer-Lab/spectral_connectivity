@@ -221,15 +221,16 @@ The migration guide for code written against 2.x is
   that mask and forms each element's interval from the replicates that count
   in it, with a Student t critical value on their count less one; passing a
   jackknife's `estimate`, `replicates` and `replicate_is_valid` back, with its
-  `transformation` and `interval_center`, reproduces its interval except
-  where `Connectivity.jackknife` clipped a bound into the measure's range. A
-  NaN replicate that counts still makes its
-  element's interval NaN. `JackknifeResult` also gains `frequency_bands` (the
+  `transformation`, `interval_center` and `confidence_level`, reproduces its
+  interval except where `Connectivity.jackknife` clipped a bound into the
+  measure's range. A NaN replicate that counts still makes its element's
+  interval NaN. `JackknifeResult` also gains `frequency_bands` (the
   mapping that names the band axis), `frequency_reduction`, `leave_out` (the
   keyword as passed), `leave_out_unit` (what one replicate left out:
-  `"trial"`, `"taper"` or `"segment"`) and `interval_center`; the seven new
-  fields default to `None`, and `jackknife_confidence_interval` sets
-  `replicates` to its input.
+  `"trial"`, `"taper"` or `"segment"`), `interval_center` and
+  `confidence_level` (the level as passed). `n_replicates` counts the
+  replicates, and `jackknife_confidence_interval` sets `replicates` to its
+  input of that name.
 - `Connectivity.jackknife(..., interval_center="bias_corrected")`, and the
   same keyword of `jackknife_confidence_interval`, center the interval on the
   jackknife's bias-corrected estimate (on the transformed scale, same

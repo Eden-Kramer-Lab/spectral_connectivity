@@ -878,8 +878,10 @@ bounds into a measure's range as `Connectivity.jackknife` does: with
 `interval_center="bias_corrected"` the method clips its bounds to the
 measure's value range (a Granger interval that falls below 0 becomes
 `[0, 0]`, with a warning: it says nothing about the measure's size, so use
-the default center there). To match it from saved replicates, pass `result.transformation`
-and `result.interval_center` and clip the bounds the same way.
+the default center there). To match it from saved replicates, pass
+`transformation=result.transformation`, `interval_center=result.interval_center`,
+`confidence_level=result.confidence_level` and
+`replicate_is_valid=result.replicate_is_valid`, and clip the bounds the same way.
 
 ## Select a frequency range
 

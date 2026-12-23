@@ -229,6 +229,7 @@ def test_band_jackknife_is_the_jackknife_of_band_reduced_trial_replicates(
             confidence_interval=tuple(bound[window] for bound in result.confidence_interval),
             n_replicates=counts[window],
             transformation=result.transformation,
+            confidence_level=result.confidence_level,
         )
         _assert_same_interval(window_interval, expected, rtol=1e-11, atol=1e-14)
     if artifacts:
@@ -413,6 +414,7 @@ def test_jackknife_result_is_built_from_its_original_fields():
         confidence_interval=(estimate, estimate),
         n_replicates=5,
         transformation="identity",
+        confidence_level=0.95,
     )
     assert (
         result.replicates,
@@ -450,7 +452,8 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
     artifacts give back its interval, window by window: the mask keeps the
     replicates of units a window never had out of its interval. Without the
     mask every replicate counts everywhere, which is another interval in the
-    window with the gap."""
+    window with the gap. The level is the result's too: the function's default,
+    0.95, gives another interval."""
     data = time_series.copy()
     data[110:118, 2, 0] = np.nan  # a gap in trial 2, window 1
     # Bands leave out tapers only with one taper per trial.
@@ -461,7 +464,9 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
         leave_out=leave_out,
         frequency_bands=frequency_bands,
         keep_replicates=True,
+        confidence_level=0.8,
     )
+    assert result.confidence_level == 0.8
     assert not result.replicate_is_valid.all()
     np.testing.assert_array_equal(
         np.isnan(result.replicates).any(axis=0), np.isnan(result.estimate)
@@ -471,11 +476,27 @@ def test_replicates_passed_back_reproduce_the_interval_with_artifacts(
         result.estimate,
         result.replicates,
         transformation=result.transformation,
+        interval_center=result.interval_center,
+        confidence_level=result.confidence_level,
         replicate_is_valid=result.replicate_is_valid,
     )
 
     _assert_same_interval(passed_back, result)
+    assert passed_back.confidence_level == 0.8
     np.testing.assert_array_equal(passed_back.n_replicates, result.n_replicates)
+    at_default_level = jackknife_confidence_interval(
+        result.estimate,
+        result.replicates,
+        transformation=result.transformation,
+        replicate_is_valid=result.replicate_is_valid,
+    )
+    assert at_default_level.confidence_level == 0.95
+    upper, default_upper = (
+        interval.confidence_interval[1] for interval in (result, at_default_level)
+    )
+    interval_exists = result.standard_error > 0
+    assert interval_exists.any()
+    assert (default_upper[interval_exists] > upper[interval_exists]).all()
     unmasked = jackknife_confidence_interval(
         result.estimate, result.replicates, transformation=result.transformation
     )

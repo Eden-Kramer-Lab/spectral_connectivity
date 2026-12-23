@@ -85,6 +85,8 @@ class JackknifeResult:
         bin, an array that broadcasts against the estimate.
     transformation : str
         Variance-stabilizing transformation used for the interval.
+    confidence_level : float
+        Two-sided coverage the interval was formed for, e.g. 0.95.
     replicates : array, shape (n_replicates, *estimate.shape), or None
         The leave-one-out replicates the interval summarizes, on the scale of
         ``estimate`` (untransformed), one per left-out unit on the first axis.
@@ -105,9 +107,10 @@ class JackknifeResult:
         ``replicate_is_valid`` marks it as not counting. Passing ``estimate``,
         ``replicates`` and ``replicate_is_valid`` back to
         :func:`jackknife_confidence_interval`, with the result's
-        ``transformation`` and ``interval_center``, reproduces the interval
-        except where :meth:`Connectivity.jackknife` moved a bound into the
-        measure's range, which the function, given no measure, does not: with
+        ``transformation``, ``interval_center`` and ``confidence_level``,
+        reproduces the interval except where :meth:`Connectivity.jackknife`
+        moved a bound into the measure's range, which the function, given no
+        measure, does not: with
         ``interval_center="bias_corrected"`` the bounds are clipped to the
         measure's value range (a Granger interval below 0 becomes ``[0, 0]``),
         and with ``transformation="fisher"`` those of ``phase_locking_value``
@@ -175,6 +178,7 @@ class JackknifeResult:
     confidence_interval: tuple[NDArray[np.floating], NDArray[np.floating]]
     n_replicates: int | NDArray[np.integer]
     transformation: str
+    confidence_level: float
     replicates: NDArray[np.floating] | None = None
     frequency_bands: Mapping[str, tuple[float, float]] | None = None
     frequency_reduction: str | None = None
@@ -814,6 +818,7 @@ def _jackknife_interval(
         confidence_interval=(lower, upper),
         n_replicates=counts,
         transformation=transformation,
+        confidence_level=float(confidence_level),
         replicates=replicates,
         interval_center=interval_center,
         replicate_is_valid=given_replicate_is_valid,
