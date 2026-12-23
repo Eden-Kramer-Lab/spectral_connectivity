@@ -128,7 +128,7 @@ def test_jackknife_refuses_to_leave_out_correlated_taper_observations(expectatio
         observations_are_independent=False,
     )
     with pytest.raises(ValueError, match="observations_are_independent") as error:
-        conn.jackknife("phase_lag_index")
+        conn.jackknife("phase_lag_index", leave_out="observation")
     # Only an expectation that averages trials can leave out whole trials.
     assert ("leave_out='trial'" in str(error.value)) is (expectation_type == "trials_tapers")
 
@@ -142,7 +142,7 @@ def test_jackknife_over_trials_is_allowed_with_correlated_tapers():
         observations_are_independent=False,
     )
     trial = conn.jackknife("phase_lag_index", leave_out="trial")
-    observation = conn.jackknife("phase_lag_index")
+    observation = conn.jackknife("phase_lag_index", leave_out="observation")
     assert trial.n_replicates == observation.n_replicates == 4
     np.testing.assert_array_equal(trial.standard_error, observation.standard_error)
     assert np.isfinite(trial.standard_error).any()
@@ -264,7 +264,7 @@ def test_morlet_smoothing_neighborhood_blocks_taper_jackknife_end_to_end():
     conn = Connectivity.from_transform(morlet)
     assert conn.observations_are_independent is False
     with pytest.raises(ValueError, match="observations_are_independent"):
-        conn.jackknife("phase_lag_index")
+        conn.jackknife("phase_lag_index", leave_out="observation")
 
 
 def test_jackknife_refusal_names_remedies_that_keep_the_averaged_measure():
@@ -281,7 +281,7 @@ def test_jackknife_refusal_names_remedies_that_keep_the_averaged_measure():
         MorletWavelet(series, 200, frequencies=[20.0, 40.0], n_cycles=5, smoothing_time=0.5)
     )
     with pytest.raises(ValueError, match="observations_are_independent") as error:
-        smoothed.jackknife("magnitude_squared_coherence")
+        smoothed.jackknife("magnitude_squared_coherence", leave_out="observation")
     message = str(error.value)
     assert "segment_overlap <= 0.5" in message
     assert "Multitaper" in message
@@ -295,7 +295,7 @@ def test_jackknife_refusal_names_remedies_that_keep_the_averaged_measure():
     ]
     for transform in remedies:
         conn = Connectivity.from_transform(transform)
-        result = conn.jackknife("magnitude_squared_coherence")
+        result = conn.jackknife("magnitude_squared_coherence", leave_out="observation")
         assert result.estimate.shape == conn.magnitude_squared_coherence().shape
 
 

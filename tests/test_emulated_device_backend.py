@@ -420,7 +420,7 @@ def test_artifact_samples_run_on_the_device(xp, monkeypatch):
         }
         results["n_valid_observations"] = connectivity.n_valid_observations
         results["jackknife"] = connectivity.jackknife(
-            "magnitude_squared_coherence"
+            "magnitude_squared_coherence", leave_out="observation"
         ).standard_error
         bands = {"low": (10, 40), "high": (42, 90)}
         for method, frequency_reduction in (

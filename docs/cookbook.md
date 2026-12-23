@@ -824,7 +824,11 @@ at moderate or strong coherence. (Welch segments, which are not tapers of the
 same samples, may be left out one at a time.)
 
 ```python
->>> connectivity.jackknife("magnitude_squared_coherence", frequency_bands={"beta": (16, 24)})
+>>> connectivity.jackknife(
+...     "magnitude_squared_coherence",
+...     leave_out="observation",
+...     frequency_bands={"beta": (16, 24)},
+... )
 Traceback (most recent call last):
 ...
 ValueError: jackknife(frequency_bands=...) cannot leave out one taper at a time (leave_out='observation' with expectation_type='trials_tapers'): ...
@@ -853,7 +857,7 @@ so neither the log nor the `atanh` scale of a coherence applies to it.
 
 ```
 
-Do not average replicates from the default `leave_out="observation"` over
+Do not average replicates from `leave_out="observation"` over
 frequencies: they leave out tapers, and the interval comes out too narrow.
 `result.leave_out_unit` records what each replicate left out (`"trial"`,
 `"taper"` or `"segment"`).

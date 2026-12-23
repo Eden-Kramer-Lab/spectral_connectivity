@@ -1648,7 +1648,9 @@ def test_jackknife_interval_covers_a_known_magnitude_squared_coherence():
         _coherent_gaussian_coefficients(rng, coherence, n_replicates, n_trials=n_observations)
     )
 
-    result = connectivity.jackknife("magnitude_squared_coherence", confidence_level=0.95)
+    result = connectivity.jackknife(
+        "magnitude_squared_coherence", leave_out="observation", confidence_level=0.95
+    )
 
     lower = result.confidence_interval[0][:, 0, 0, 1]
     upper = result.confidence_interval[1][:, 0, 0, 1]

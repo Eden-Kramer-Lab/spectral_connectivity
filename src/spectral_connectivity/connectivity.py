@@ -3319,7 +3319,7 @@ class Connectivity:
             alternative_problem = self._leave_out_problem(alternative, band_statistic)
             if alternative.kind != "trial" and alternative_problem is None:
                 return msg + (
-                    f" Keep leave_out='observation' to leave out one "
+                    f" Pass leave_out='observation' to leave out one "
                     f"{'segment' if alternative.kind == 'segment' else 'trial-taper observation'} "
                     "at a time."
                 )
@@ -3476,23 +3476,23 @@ class Connectivity:
         self,
         method: str,
         *,
+        leave_out: Literal["observation", "trial"],
         confidence_level: float = 0.95,
         transformation: Literal[
             "auto", "identity", "log", "fisher", "fisher_squared", "circular"
         ] = "auto",
-        leave_out: Literal["observation", "trial"] = "observation",
         frequency_bands: Mapping[str, tuple[float, float]] | None = None,
         frequency_reduction: Literal["mean", "integral"] = "mean",
         keep_replicates: bool = False,
         interval_center: Literal["estimate", "bias_corrected"] = "estimate",
         **method_kwargs: Any,
     ) -> JackknifeResult:
-        """Estimate uncertainty by leaving out one observation or one trial.
+        """Estimate uncertainty by leaving out one trial or one observation.
 
         The configured expectation must average trials, tapers, or their
-        combination. By default each averaged observation is left out in turn,
-        or each whole trial with ``leave_out="trial"``. The method is
-        recomputed for every leave-one-out sample, so it supports nonlinear
+        combination. ``leave_out`` says what is left out in turn: each whole
+        trial, or each averaged observation (a taper of a trial). The method
+        is recomputed for every leave-one-out sample, so it supports nonlinear
         measures without an analytic variance formula (at a computational cost
         proportional to the number of samples left out).
 
@@ -3504,6 +3504,28 @@ class Connectivity:
             tuple-valued measures are not supported. The deprecated
             ``"coherence_magnitude"`` is accepted with a ``DeprecationWarning``
             through 3.x.
+        leave_out : {"observation", "trial"}
+            What one leave-one-out replicate omits; there is no default. Pass
+            ``"trial"`` for recordings of several trials: it omits one whole
+            trial, all of its tapers together, so the interval includes how
+            much the measure varies from trial to trial. Pass
+            ``"observation"`` for a single trial: it omits one averaged
+            observation (one taper of one trial for ``"trials_tapers"``). With
+            several trials that differ (in coupling strength, state, or noise
+            level) its interval is too narrow, because it treats the tapers of
+            one trial as independent draws from one shared spectrum.
+
+            ``"trial"`` needs an expectation that averages trials
+            (``"trials_tapers"``, or ``"trials"``, for which the two settings
+            are the same) and at least 3 trials; the interval has
+            ``n_trials - 1`` degrees of freedom, so it is wider when trials
+            are alike and few (see Notes). It assumes the trials are
+            independent, but not the tapers within one, so it is allowed when
+            ``observations_are_independent`` is ``False``.
+
+            A statistic over several frequencies (``frequency_bands``, or one
+            computed from ``JackknifeResult.replicates``) should not leave out
+            tapers; see Notes.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
             is Student t with ``n_replicates - 1`` degrees of freedom.
@@ -3527,31 +3549,6 @@ class Connectivity:
             ``coherence_phase`` in any case). Pass it for a phase-valued
             measure of your own subclass: its band mean is otherwise
             arithmetic.
-        leave_out : {"observation", "trial"}, default="observation"
-            What one leave-one-out replicate omits. ``"observation"`` omits
-            one averaged observation (a trial-taper eigencoefficient for
-            ``trials_tapers``). ``"trial"`` omits one whole trial (the
-            coefficients' trial axis), all of its tapers together, so the
-            interval has ``n_trials - 1`` degrees of freedom and reflects how
-            much the measure varies from trial to trial.
-
-            Prefer ``"trial"`` for recordings of several trials unless they
-            are known to be alike: when trials differ (in coupling strength,
-            state, or noise level), leaving out one taper at a time treats the
-            tapers of one trial as independent draws from one shared spectrum
-            and gives too narrow an interval. Its cost is a wider interval
-            when trials are alike and few (see Notes). Keep ``"observation"``
-            for a single trial.
-
-            ``"trial"`` needs an expectation that averages trials
-            (``"trials_tapers"``, or ``"trials"``, for which the two settings
-            are the same) and at least 3 trials. It assumes the trials are
-            independent, but not the tapers within one, so it is allowed when
-            ``observations_are_independent`` is ``False``.
-
-            A statistic over several frequencies (``frequency_bands``, or one
-            computed from ``JackknifeResult.replicates``) should not leave out
-            tapers; see Notes.
         frequency_bands : mapping of str to (float, float), optional
             Band names and their ``(low, high)`` bounds in the units of
             :attr:`frequencies`, both endpoints included, as in
@@ -3854,7 +3851,7 @@ class Connectivity:
                 "expectation_type='tapers' does not average trials (each trial is "
                 "its own output). Build the Connectivity with "
                 "expectation_type='trials_tapers' to average trials and leave one "
-                "out, or keep leave_out='observation' to leave out one taper."
+                "out, or pass leave_out='observation' to leave out one taper."
             )
             raise ValueError(msg)
         method, measure = self._resampled_measure(method, "jackknife")

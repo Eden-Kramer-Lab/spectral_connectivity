@@ -171,14 +171,16 @@ The migration guide for code written against 2.x is
   `True`; it is `False` for coefficients passed directly unless stated (and
   after reassigning coefficients with another number of windows), so their
   trials are the units.
-- `Connectivity.jackknife(method, leave_out="trial")` leaves out whole trials
-  (all their tapers) instead of single trial-taper observations, so the
-  interval includes the variability between trials; the default interval is
-  too narrow when coupling varies across trials. It needs an expectation that
-  averages trials and at least 3 trials, and is allowed when the tapers within
-  a trial are correlated. The default (`"observation"`) is unchanged, except
-  that with one taper per trial and `observations_are_independent=False` it is
-  now computed rather than refused, since its units are then whole trials.
+- `Connectivity.jackknife(method, leave_out=...)` requires `leave_out`, which
+  says what each replicate leaves out; it has no default, since the choice
+  changes what the interval includes. `"trial"`, for recordings of several
+  trials, leaves out whole trials (all their tapers), so the interval includes
+  the variability between trials. It needs an expectation that averages trials
+  and at least 3 trials, and is allowed when the tapers within a trial are
+  correlated. `"observation"`, for a single trial, leaves out one trial-taper
+  observation; its interval is too narrow when coupling varies across trials.
+  With one taper per trial its units are whole trials, so it is allowed with
+  `observations_are_independent=False`.
 - `Connectivity.jackknife(method, frequency_bands={name: (low, high)},
   frequency_reduction="mean")` gives intervals for band statistics: the
   measure of the data and of every leave-one-out replicate is reduced to the

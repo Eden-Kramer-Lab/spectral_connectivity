@@ -341,7 +341,10 @@ def test_jackknife_equals_a_hand_computed_one_over_the_kept_units(recording, exp
     valid = to_host(multitaper.valid_windows)
     connectivity = Connectivity.from_transform(multitaper, expectation_type=expectation_type)
     result = quietly(
-        connectivity.jackknife, "magnitude_squared_coherence", transformation="identity"
+        connectivity.jackknife,
+        "magnitude_squared_coherence",
+        leave_out="observation",
+        transformation="identity",
     )
     n_nonnegative = N_FFT // 2 + 1
     lower, upper = result.confidence_interval
