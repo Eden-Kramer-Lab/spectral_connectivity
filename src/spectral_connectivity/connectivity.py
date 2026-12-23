@@ -3428,9 +3428,16 @@ class Connectivity:
             nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-        if is_integral and self._is_one_sided and self._nyquist_frequency is None:
+        grid = self.frequencies
+        if (
+            is_integral
+            and self._is_one_sided
+            and self._nyquist_frequency is None
+            # Bins that are not evenly spaced (a wavelet transform's) are not
+            # an FFT's, so the last one is an ordinary bin.
+            and (len(grid) < 2 or _uniform_grid_spacing(grid) is not None)
+        ):
             # The bands are valid here.
-            grid = self.frequencies
             last_cell = float(grid[-2] + grid[-1]) / 2 if len(grid) > 1 else -np.inf
             # A bound within rounding of the cell's edge takes none of the
             # cell: the allowance that places a bin on a band's bound.
@@ -4066,6 +4073,12 @@ class Connectivity:
                 bias_corrected=np.maximum(result.bias_corrected, 0.0),
                 confidence_interval=(np.maximum(lower, 0.0), np.maximum(upper, 0.0)),
             )
+        elif resolved_transformation == "fisher_squared":
+            # Its back-transform has clamped the bounds at 0 already. The upper
+            # bound of a positive estimate is 0 only if the whole interval lay
+            # at or below 0 on the transformed scale.
+            upper = result.confidence_interval[1]
+            n_collapsed = int(np.count_nonzero((upper == 0.0) & (result.estimate > 0.0)))
         else:
             n_collapsed = 0
         if interval_center == "bias_corrected":

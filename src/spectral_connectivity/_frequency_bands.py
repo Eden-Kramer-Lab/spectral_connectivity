@@ -470,7 +470,7 @@ def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float)
     ``frequency_resolution`` wider than the ``frequency_spacing`` of its bins,
     ``delay`` keeps one bin per resolution of each pair's run of significant
     bins and leaves the bins between NaN, and a band with a NaN bin is NaN:
-    every band would be. (The wrappers return those NaN bands, with the
+    every band of more than one bin would be. (The wrappers return those NaN bands, with the
     request's other measures.) A resolution of at most the spacing keeps
     every bin and is no different from none.
     """
@@ -478,7 +478,8 @@ def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float)
         "frequency_bands cannot reduce delay computed with frequency_resolution="
         f"{frequency_resolution!r} on bins {frequency_spacing!r} apart: delay then "
         "keeps one bin per frequency_resolution and leaves the bins between them "
-        "NaN, and a band with a NaN bin is NaN, so every band would be. Omit "
+        "NaN, and a band with a NaN bin is NaN, so every band of more than one "
+        "bin would be. Omit "
         "frequency_resolution to reduce delay to bands, or omit frequency_bands "
         "and summarize the bins delay keeps yourself (np.nanmean over the "
         "frequency axis, say)."

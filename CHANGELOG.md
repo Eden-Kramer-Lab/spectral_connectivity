@@ -203,13 +203,14 @@ The migration guide for code written against 2.x is
   with a warning if it was `True`). `delay` is reduced on the bins of its `frequency_range`, as in
   the wrappers, and is refused with a `frequency_resolution` wider than its
   bin spacing, which leaves the bins between the ones it keeps NaN, so that
-  every band would be NaN. An unknown `frequency_reduction`, or `"integral"`
+  every band of more than one bin would be NaN. An unknown `frequency_reduction`, or `"integral"`
   without `frequency_bands`, raises `ValueError`.
   `transformation="circular"` makes the band mean circular for
   a measure the package does not know to be a phase. A band integral that
   reaches the last bin's cell of one-sided coefficients passed directly is
   refused: they do not record their FFT length, and that cell holds twice the
   power for an even length (the Nyquist bin) that it holds for an odd one.
+  Bins that are not evenly spaced are not an FFT's and are integrated.
 - `Connectivity.jackknife(..., keep_replicates=True)` returns the
   leave-one-out replicates as `JackknifeResult.replicates`,
   `(n_replicates, *estimate.shape)`, untransformed, for an interval on any
