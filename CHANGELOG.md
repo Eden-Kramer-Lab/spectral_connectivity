@@ -913,8 +913,8 @@ is removed in 4.0.
   succeeds, so a call rejected for another reason raises only its error.
 - `Connectivity.from_multitaper`: use `Connectivity.from_transform`, the
   canonical constructor for any spectral transform. The old name takes the
-  same arguments (including its `multitaper_instance` keyword) and builds the
-  same instance; it warns once, at the line that called it. Neither name calls
+  same arguments (including its `multitaper_instance` keyword, and the
+  `minimum_phase_*` settings by position too) and builds the same instance; it warns once, at the line that called it. Neither name calls
   the other: a subclass overriding `from_multitaper` keeps working when called
   by that name and warns at its own call to `super().from_multitaper`, but
   `from_transform` does not go through such an override, and

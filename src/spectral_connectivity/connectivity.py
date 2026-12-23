@@ -1757,7 +1757,8 @@ class Connectivity:
             f"{cls.__name__}.from_multitaper()",
             f"{cls.__name__}.from_transform()",
             "takes the same arguments (the first is named transform, not "
-            "multitaper_instance) and builds the same instance",
+            "multitaper_instance, and the minimum_phase_* settings are "
+            "keyword-only) and builds the same instance",
         )
         return instance
 
