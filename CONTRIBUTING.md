@@ -73,21 +73,26 @@ hand — that bypasses the tests, attestations, and approval gate below.
 To cut a release:
 
 1. Update `CHANGELOG.md`: move the `[Unreleased]` entries under a new
-   `## [X.Y.Z] - YYYY-MM-DD` heading. Set `version` and `date-released` in
-   `CITATION.cff` to match. Commit both.
+   `## [X.Y.Z] - YYYY-MM-DD` heading, and at the end of the file add its
+   `[X.Y.Z]:` comparison link and start `[Unreleased]:` from `vX.Y.Z`. Set
+   `version` and `date-released` in `CITATION.cff` to match (its DOI covers all
+   versions). Merge both to `master`.
 2. If the release changes GPU code or dependencies, record a passing
    `SPECTRAL_CONNECTIVITY_ENABLE_GPU=true uv run --extra gpu pytest -m gpu` run
    from a CUDA machine in the release PR.
-3. Create and push an annotated tag. The version is derived from the tag by
-   `hatch-vcs`, so there is no version file to edit:
+3. Create and push an annotated tag of the merged commit. The version is
+   derived from the tag by `hatch-vcs`, so there is no version file to edit:
 
    ```bash
+   git switch master && git pull
    git tag -a vX.Y.Z -m "vX.Y.Z"
    git push origin vX.Y.Z
    ```
 
 4. The tagged run of the workflow:
-   - runs the code quality checks (ruff format, ruff check, mypy);
+   - runs the code quality checks (ruff format, ruff check, mypy), and stops if
+     `CHANGELOG.md` has no section for the version (a pre-release such as
+     `vX.Y.Zrc1` needs none);
    - runs the tests on Python 3.10, 3.11, 3.12, 3.13, and 3.14, plus the
      minimum dependency floors;
    - builds the source distribution and wheel and tests the built packages;
@@ -98,9 +103,15 @@ To cut a release:
      the section's introduction and a link where the section is longer than
      GitHub allows).
 
-   If the automated publish fails, fix the workflow (or the PyPI
-   trusted-publisher or environment settings) and re-run it; a manual upload
-   races the workflow.
+   If the run fails, do not upload by hand. What to do depends on the cause:
+   - the PyPI trusted-publisher or environment settings, or a runner: correct
+     it and use *Re-run failed jobs*;
+   - the code or the workflow file, with nothing on PyPI yet: a re-run uses the
+     tagged commit, so merge the fix, then delete the tag and tag the new
+     commit;
+   - the GitHub Release job, with the files already on PyPI: re-run that job,
+     or run `gh release create vX.Y.Z --notes-file <file>`. Do not move the
+     tag: PyPI refuses to replace a published file.
 
 **One-time setup (required for the automated release to work):**
 

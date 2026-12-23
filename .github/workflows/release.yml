@@ -38,6 +38,15 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           python-version: "3.12"
+      - name: Check that a tagged version has a changelog section
+        # The GitHub release is written from it, after PyPI has published.
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF#refs/tags/v}"
+          if [[ ! "$version" =~ [a-z] ]] && ! grep -qF "## [${version}]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [${version}]' section"
+            exit 1
+          fi
       - name: Install the locked dev environment
         # Install from uv.lock so this job checks with exactly the ruff and mypy
         # versions that `uv run` and pre-commit use locally. A floating
@@ -320,7 +329,7 @@ jobs:
           if [ ! -s release_notes.md ]; then
             echo "Release v${VERSION}" > release_notes.md
             echo "" >> release_notes.md
-            echo "See [CHANGELOG.md](CHANGELOG.md) for details." >> release_notes.md
+            echo "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/CHANGELOG.md) for details." >> release_notes.md
           fi
           # GitHub rejects a release body over 125,000 characters, and this job
           # runs after PyPI has published: use the section's introduction (up to
@@ -335,4 +344,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --title "$TAG" --notes-file release_notes.md
+        run: |
+          # A version with a letter (3.0.0rc1) is a pre-release, never "Latest".
+          prerelease=()
+          if [[ "${TAG#v}" =~ [a-z] ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --title "$TAG" --notes-file release_notes.md "${prerelease[@]}"
