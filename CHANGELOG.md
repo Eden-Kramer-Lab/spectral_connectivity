@@ -303,7 +303,8 @@ The migration guide for code written against 2.x is
   properties.
 - Morlet transforms now expose strict time-frequency edge validity and support
   constant/reflect/edge convolution padding, keep/NaN/trim edge policies,
-  adjacent-frequency smoothing, and boxcar or Hann time-frequency kernels.
+  smoothing over `n_smoothing_frequencies` adjacent frequencies, and boxcar
+  or Hann time-frequency kernels.
   Connectivity expectations consume the local weights directly, and xarray
   results carry the `valid_time_frequency` mask alongside their labeled time
   and frequency coordinates.

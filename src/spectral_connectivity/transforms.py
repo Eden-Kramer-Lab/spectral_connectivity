@@ -4665,7 +4665,7 @@ class MorletWavelet:
     smoothing_step : float, optional
         Step (seconds) between smoothing windows; defaults to ``smoothing_time``
         and requires it.
-    smoothing_frequency : int, default=1
+    n_smoothing_frequencies : int, default=1
         Odd number of adjacent requested frequency bins collected into each
         local estimate. Frequency boundaries are reflected, matching the
         boundary convention used by MNE's time-resolved spectral smoothing.
@@ -4675,7 +4675,7 @@ class MorletWavelet:
         discontinuities at the neighborhood boundary. The Hann weights are the
         interior of a symmetric Hann window two samples wider than the
         neighborhood, so every sample carries a non-zero weight (e.g.
-        ``smoothing_frequency=3`` weights the bins ``[0.5, 1, 0.5]``).
+        ``n_smoothing_frequencies=3`` weights the bins ``[0.5, 1, 0.5]``).
     padding_mode : {"constant", "reflect", "edge"}, default="constant"
         How the time series is extended before convolution. ``"constant"``
         (zero padding) preserves the historical transform.
@@ -4706,7 +4706,7 @@ class MorletWavelet:
         decimation: int = 1,
         smoothing_time: float | None = None,
         smoothing_step: float | None = None,
-        smoothing_frequency: int = 1,
+        n_smoothing_frequencies: int = 1,
         smoothing_kernel: Literal["boxcar", "hann"] = "boxcar",
         padding_mode: Literal["constant", "reflect", "edge"] = "constant",
         edge_mode: Literal["keep", "nan", "trim"] = "keep",
@@ -4757,8 +4757,11 @@ class MorletWavelet:
         ):
             msg = "smoothing_step requires smoothing_time and must be finite and positive."
             raise ValueError(msg)
-        if not is_positive_integer(smoothing_frequency) or smoothing_frequency % 2 == 0:
-            msg = "smoothing_frequency must be a positive odd integer."
+        if (
+            not is_positive_integer(n_smoothing_frequencies)
+            or n_smoothing_frequencies % 2 == 0
+        ):
+            msg = "n_smoothing_frequencies must be a positive odd integer."
             raise ValueError(msg)
         if smoothing_kernel not in {"boxcar", "hann"}:
             msg = "smoothing_kernel must be 'boxcar' or 'hann'."
@@ -4780,7 +4783,7 @@ class MorletWavelet:
         self.decimation = int(decimation)
         self.smoothing_time = smoothing_time
         self.smoothing_step = smoothing_step
-        self.smoothing_frequency = int(smoothing_frequency)
+        self.n_smoothing_frequencies = int(n_smoothing_frequencies)
         self.smoothing_kernel = smoothing_kernel
         self.padding_mode = padding_mode
         self.edge_mode = edge_mode
@@ -4914,7 +4917,7 @@ class MorletWavelet:
 
         Without smoothing the observation axis holds one coefficient per trial,
         and trials are independent realizations. With ``smoothing_time`` or
-        ``smoothing_frequency`` the axis also holds neighboring coefficients of
+        ``n_smoothing_frequencies`` the axis also holds neighboring coefficients of
         the same trial, which are strongly autocorrelated: the wavelet's
         Gaussian envelope (temporal standard deviation ``n_cycles / (2 pi f)``)
         correlates coefficients closer than a few standard deviations, and
@@ -4934,7 +4937,7 @@ class MorletWavelet:
             ``True`` only when the smoothing neighborhood is a single sample
             (no smoothing, or a one-sample window that merely decimates).
         """
-        return self._smoothing_samples * self.smoothing_frequency == 1
+        return self._smoothing_samples * self.n_smoothing_frequencies == 1
 
     @property
     def time_bins_are_independent(self) -> bool:
@@ -4975,7 +4978,7 @@ class MorletWavelet:
         (reflect, or edge for a single frequency) cannot drift between the
         validity mask and the coefficients it describes.
         """
-        frequency_half_width = self.smoothing_frequency // 2
+        frequency_half_width = self.n_smoothing_frequencies // 2
         if not frequency_half_width:
             return array[..., xp.newaxis]
         frequency_mode: Literal["reflect", "edge"] = (
@@ -4984,7 +4987,7 @@ class MorletWavelet:
         pad_width = [(0, 0)] * array.ndim
         pad_width[frequency_axis] = (frequency_half_width, frequency_half_width)
         padded = xp.pad(array, tuple(pad_width), mode=frequency_mode)
-        return _sliding_window(padded, self.smoothing_frequency, axis=frequency_axis)
+        return _sliding_window(padded, self.n_smoothing_frequencies, axis=frequency_axis)
 
     def _windowed_validity(self) -> BackendArray:
         """Strict validity of every time/frequency output neighborhood.
@@ -5023,7 +5026,7 @@ class MorletWavelet:
         """Time-by-frequency smoothing weights, shape (n_time_window, n_freq_window)."""
         time_weights = self._kernel_values(self._smoothing_samples, self.smoothing_kernel)
         frequency_weights = self._kernel_values(
-            self.smoothing_frequency, self.smoothing_kernel
+            self.n_smoothing_frequencies, self.smoothing_kernel
         )
         return time_weights[:, xp.newaxis] * frequency_weights[xp.newaxis, :]
 
@@ -5034,7 +5037,7 @@ class MorletWavelet:
         Returns
         -------
         observation_weights : array or None
-            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequency,
+            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequencies,
             n_frequencies, 1)``. ``None`` when every observation has equal weight
             (a uniform smoothing kernel without ``edge_mode="nan"`` masking), so
             :class:`Connectivity` uses its plain, unweighted expectation.
@@ -5046,7 +5049,7 @@ class MorletWavelet:
         shape = (
             len(self.time),
             self.n_trials,
-            self._smoothing_samples * self.smoothing_frequency,
+            self._smoothing_samples * self.n_smoothing_frequencies,
             len(self._frequencies),
             1,
         )
@@ -5061,7 +5064,7 @@ class MorletWavelet:
         Returns
         -------
         fourier_coefficients : array
-            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequency,
+            Shape ``(n_time, n_trials, n_smoothing_time * n_smoothing_frequencies,
             n_frequencies, n_signals)``. The neighboring time samples and
             frequencies of each smoothing window occupy the taper axis, so
             :class:`Connectivity`'s trial/taper expectation (weighted by
@@ -5133,7 +5136,7 @@ class MorletWavelet:
         return windows.reshape(
             windows.shape[0],
             windows.shape[1],
-            self._smoothing_samples * self.smoothing_frequency,
+            self._smoothing_samples * self.n_smoothing_frequencies,
             windows.shape[4],
             windows.shape[5],
         )
@@ -5154,7 +5157,7 @@ class MorletWavelet:
             "nyquist_frequency": self.sampling_frequency / 2,
             "edge_mode": self.edge_mode,
             "padding_mode": self.padding_mode,
-            "smoothing_frequency": self.smoothing_frequency,
+            "n_smoothing_frequencies": self.n_smoothing_frequencies,
             "smoothing_kernel": self.smoothing_kernel,
             "smoothing_step": (
                 self._smoothing_step_samples * self.decimation / rate if smoothed else None

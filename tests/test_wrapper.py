@@ -4059,6 +4059,7 @@ def test_connectivity_to_xarray_shares_alternative_transform_provenance():
     assert morlet.valid_time_frequency.dims == ("time", "frequency")
     assert morlet_parameters["edge_mode"] == "keep"
     assert morlet_parameters["smoothing_kernel"] == "boxcar"
+    assert morlet_parameters["n_smoothing_frequencies"] == 1
 
 
 def test_connectivity_to_xarray_exposes_morlet_invalid_edges():

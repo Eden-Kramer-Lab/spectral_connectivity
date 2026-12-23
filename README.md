@@ -356,7 +356,7 @@ wavelet = MorletWavelet(
     sampling_frequency,
     frequencies=[4, 8, 16, 32],
     smoothing_time=0.5,
-    smoothing_frequency=3,
+    n_smoothing_frequencies=3,
     smoothing_kernel="hann",
     padding_mode="reflect",
     edge_mode="nan",

@@ -32,6 +32,9 @@ new since `v2.0.1`, so they changed directly, with no alias.
   2.0.1's `Connectivity` took six positional arguments, the last two being
   `blocks` and `dtype`; `minimum_phase_tolerance` stays sixth only so that such
   a call reaches the message about `blocks`. `from_multitaper` is unchanged.
+- **`MorletWavelet(n_smoothing_frequencies=...)`**, its attribute and its
+  `transform_parameters_json` key: was `smoothing_frequency`, which read as a
+  value in Hz but counts frequency bins.
 
 **Project planning document. Records accepted decisions and implementation status.**
 
