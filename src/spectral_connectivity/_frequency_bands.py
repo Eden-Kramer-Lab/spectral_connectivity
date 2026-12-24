@@ -16,11 +16,10 @@ from spectral_connectivity._measure_registry import (
 )
 from spectral_connectivity._provenance import _canonical_json, _with_frequency_grid_metadata
 from spectral_connectivity.connectivity import (
-    _GRID_SPACING_RTOL,
     _bins_on_bounds,
     _frequency_interval_mask,
     _FrequencySelection,
-    _last_place,
+    _on_bound_allowance,
 )
 from spectral_connectivity.utils import (
     _validated_flag,
@@ -111,7 +110,8 @@ def _may_be_fft_bins(frequencies: NDArray[np.floating]) -> bool:
     every step between neighbours is a whole number of the smallest one. The
     steps of other grids, a wavelet transform's log-spaced frequencies say, are
     not. A few such frequencies can pass for an FFT's (10, 20, 40 and 80 Hz),
-    and an FFT's bins thinned until no two neighbours are left can fail to.
+    and an FFT's bins thinned until no two neighbours are left, or rounded to
+    more than a tenth of their spacing, can fail to.
 
     Parameters
     ----------
@@ -155,12 +155,11 @@ def _refuse_bands_in_the_last_cell(
         What to do instead of ending the band below the cell, for the message.
     """
     spacing = float(frequencies[-1] - frequencies[-2])
-    allowance = _GRID_SPACING_RTOL * spacing + 2 * float(_last_place(frequencies[-1]))
     reaching = [
         name
         for name, (low, high) in frequency_bands.items()
         if _band_integration_weights(frequencies, low, high, None, kept)[-1]
-        > allowance + 2 * float(_last_place(high))
+        > _on_bound_allowance(spacing, frequencies[-1], high)
     ]
     if not reaching:
         return
@@ -273,8 +272,7 @@ def _band_masks(
 
     The one validation of ``frequency_bands`` and ``frequency_reduction`` for
     :func:`frequency_band_reduce`, the wrappers, and
-    ``Connectivity.jackknife`` (an integral also needs
-    :func:`_require_bin_widths`). Each band's bins are those
+    ``Connectivity.jackknife``. Each band's bins are those
     :func:`_frequency_interval_mask` places in ``[low, high]``, both endpoints
     included, among the bins ``kept`` selects (every bin without it).
 
@@ -327,23 +325,14 @@ def _band_masks(
         mask = np.zeros(frequencies.shape, dtype=bool)
         mask[in_range] = kept_mask
         band_masks_and_bounds.append((mask, band_bounds))
-    return band_masks_and_bounds
-
-
-def _require_bin_widths(
-    frequencies: NDArray[np.floating], frequency_reduction: str, kept: _KeptBins | None
-) -> None:
-    """Refuse an integral over a grid of one bin (of the bins ``kept`` selects).
-
-    A bin's width is the distance to its neighbours.
-    """
-    n_bins = frequencies.size if kept is None else np.count_nonzero(kept[0])
-    if frequency_reduction == "integral" and n_bins < 2:
+    # A bin's width is the distance to its neighbours.
+    if frequency_reduction == "integral" and np.count_nonzero(in_range) < 2:
         msg = (
             "frequency_reduction='integral' needs at least two frequency bins to "
             "know their widths."
         )
         raise ValueError(msg)
+    return band_masks_and_bounds
 
 
 def _band_reduction(
@@ -496,8 +485,7 @@ def _band_reducer(
     The one implementation of band reduction, for
     :func:`frequency_band_reduce`, the wrappers, and
     ``Connectivity.jackknife``: the request is checked by
-    :func:`_band_masks`, :func:`_require_bin_widths` and
-    :func:`_band_reduction` before anything is computed.
+    :func:`_band_masks` and :func:`_band_reduction` before anything is computed.
 
     Parameters
     ----------
@@ -522,7 +510,6 @@ def _band_reducer(
     band_masks_and_bounds = _band_masks(
         frequencies, frequency_bands, frequency_reduction=frequency_reduction, kept=kept
     )
-    _require_bin_widths(frequencies, frequency_reduction, kept)
     reduction = _band_reduction(
         measure, frequency_reduction, circular=circular, units=units, is_complex=is_complex
     )
@@ -556,10 +543,10 @@ def _requests_two_sided_density(settings: Mapping[str, Any]) -> bool:
     return "one_sided" in settings and not _validated_flag("one_sided", settings["one_sided"])
 
 
-def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float) -> None:
-    """Refuse ``frequency_bands`` for ``delay`` thinned by ``frequency_resolution``.
+def _delay_bands_message(frequency_resolution: float, frequency_spacing: float) -> str:
+    """Why ``frequency_bands`` cannot reduce ``delay`` thinned by ``frequency_resolution``.
 
-    For ``Connectivity.jackknife``, before any measure is computed. With a
+    The refusal of ``Connectivity.jackknife``. With a
     ``frequency_resolution`` wider than the ``frequency_spacing`` of its bins,
     ``delay`` keeps one bin per resolution of each pair's run of significant
     bins and leaves the bins between NaN, and a band with a NaN bin is NaN:
@@ -567,17 +554,15 @@ def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float)
     bands, with the request's other measures.) A resolution of at most the
     spacing keeps every bin and is no different from none.
     """
-    msg = (
+    return (
         "frequency_bands cannot reduce delay computed with frequency_resolution="
         f"{frequency_resolution!r} on bins {frequency_spacing!r} apart: delay then "
         "keeps one bin per frequency_resolution and leaves the bins between them "
         "NaN, and a band with a NaN bin is NaN, so every band of more than one "
         "bin would be. Omit frequency_resolution to reduce delay to bands, or "
-        "omit frequency_bands "
-        "and summarize the bins delay keeps yourself (np.nanmean over the "
-        "frequency axis, say)."
+        "omit frequency_bands and summarize the bins delay keeps yourself "
+        "(np.nanmean over the frequency axis, say)."
     )
-    raise ValueError(msg)
 
 
 def _frequency_reduced_message(operation: str, methods: Sequence[str]) -> str:
@@ -713,7 +698,6 @@ def _reduce_frequency_bands(
                     units=variable.attrs.get("units"),
                     is_complex=np.iscomplexobj(variable),
                 )
-        _require_bin_widths(frequencies, frequency_reduction, kept)
         _require_known_last_cell(
             result,
             frequencies,
@@ -739,7 +723,6 @@ def _reduce_frequency_bands(
         # Discard them first: one left on a Dataset would take precedence over
         # the per-band coordinate of each reduced variable.
         result = result.drop_vars(discarded)
-    _require_bin_widths(frequencies, frequency_reduction, kept)
 
     def _reduce_dataarray(data: xr.DataArray) -> xr.DataArray:
         measure = _measure_of(data)

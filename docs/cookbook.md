@@ -821,22 +821,30 @@ adequate and the bias-corrected one can lower coverage, and for a band maximum
 the bias-corrected one lowers coverage.
 
 ```python
->>> corrected = connectivity.jackknife(
-...     "partial_coherence",
-...     leave_out="trial",
-...     frequency_bands={"beta": (16, 24)},
-...     interval_center="bias_corrected",
-... )
->>> corrected.interval_center
-'bias_corrected'
+>>> for center in ("estimate", "bias_corrected"):
+...     partial = connectivity.jackknife(
+...         "partial_coherence",
+...         leave_out="trial",
+...         frequency_bands={"beta": (16, 24)},
+...         interval_center=center,
+...     )
+...     lower, upper = partial.confidence_interval
+...     print(center, lower[0, 0, 0, 1].round(2), upper[0, 0, 0, 1].round(2))
+estimate 0.61 0.66
+bias_corrected 0.61 0.65
 
 ```
+
+A band interval that excludes 0 is not evidence of coupling, with either
+center: the estimate is above 0 even for unrelated signals, and averaging a
+band narrows the interval around it. To test for coupling, test the band's
+frequencies with `Connectivity.surrogate_test`.
 
 Leaving out one taper at a time is refused for bands. Different tapers'
 coefficients are uncorrelated at one frequency but correlated at frequencies
 within the bandwidth, so the tapers of a band are not independent
 observations and the interval would be too narrow: a nominal 95% interval
-covered 43-81% of band means in simulation, against 92-96% leaving out trials
+covered about 45-80% of band means in simulation, against 92-96% leaving out trials
 at moderate or strong coherence. (Welch segments, which are not tapers of the
 same samples, may be left out one at a time.)
 
@@ -874,12 +882,12 @@ so neither the log nor the `atanh` scale of a coherence applies to it.
 
 ```
 
-Do not average replicates from `leave_out="observation"` over
-frequencies: they leave out tapers, and the interval comes out too narrow.
 `result.leave_out_unit` records what each replicate left out (`"trial"`,
-`"taper"` or `"segment"`).
+`"taper"` or `"segment"`). Do not average replicates that left out tapers over
+frequencies: the interval comes out too narrow.
 
-Where artifacts drop a trial from some time windows only, each replicate still
+Where artifacts drop a trial from some time windows only (otherwise
+`result.replicate_is_valid` is `None`), each replicate still
 holds the measure without that trial in every window, and
 `result.replicate_is_valid` marks the replicates that count in each bin (in a
 window that never had the trial, leaving it out changes nothing). Pass it as
@@ -898,8 +906,7 @@ which leave the statistic unchanged and make its interval too narrow.
 bounds into a measure's range as `Connectivity.jackknife` does: with
 `interval_center="bias_corrected"` the method clips its bounds to the
 measure's value range (a Granger interval that falls below 0 becomes
-`[0, 0]`, with a warning: it says nothing about the measure's size, so use
-the default center there). To match it from saved replicates, pass
+`[0, 0]`, with a warning: it says nothing about the measure's size). To match it from saved replicates, pass
 `transformation=result.transformation`, `interval_center=result.interval_center`,
 `confidence_level=result.confidence_level` and
 `replicate_is_valid=result.replicate_is_valid`, and clip the bounds the same way.
@@ -1382,7 +1389,7 @@ facts needed to interpret it. Settings use one JSON record:
 | `n_observations` | Raw count averaged by the expectation, using the actual retained tapers/segments. Not recorded for an exact spectrum. |
 | `expectation_type` | Axes averaged to form each spectral estimate. |
 | `observations_are_independent`, `time_bins_are_independent` | Recorded independence assumptions, stored as 0/1 for NetCDF. The raw observation count is not an effective independent sample size. `observations_are_independent` is not recorded for an exact spectrum. |
-| `observations_are_time_segments` | 1 when a trial's observations are segments of it in time (`Welch`), 0 for tapers of the same samples; stored as 0/1. Not recorded for an exact spectrum. |
+| `observations_are_time_segments` | 1 when a trial's observations are segments of it in time (`Welch`), 0 for tapers of the same samples, and for coefficients passed to `fourier_connectivity`, which do not say; stored as 0/1. Not recorded for an exact spectrum. |
 | `is_exact_spectrum` | 1 when the coefficients are one factor of an exact cross-spectral matrix rather than samples (`VARSpectrum`): the values are a model's population values, and the result records no observation count or independence. 0 otherwise. |
 | `backend` | `cpu` or `gpu`, reflecting the imported backend. |
 | `transform_parameters_json` | Remaining settings in `estimator` and `execution` records; optional settings use JSON `null`. |

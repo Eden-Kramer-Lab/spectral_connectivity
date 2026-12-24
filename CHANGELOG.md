@@ -68,8 +68,8 @@ The migration guide for code written against 2.x is
   (weighted) phase lag index, pairwise phase consistency, the zero-coherence
   test of `delay` and `group_delay`, and `jackknife` use each bin's count. A
   bin keeping fewer than two observations is NaN in the debiased measures,
-  and one keeping fewer than three in the jackknife, with a warning; one
-  keeping none is NaN without one.
+  and one keeping fewer than three has no jackknife interval, with a warning;
+  one keeping none is NaN without one.
 - A boxcar `MorletWavelet(edge_mode="nan")` with an expectation that pools
   time now works with the debiased phase-lag measures, pairwise phase
   consistency, and `delay`/`group_delay`, counting each frequency's valid
@@ -172,88 +172,39 @@ The migration guide for code written against 2.x is
   `True`; it is `False` for coefficients passed directly unless stated (and
   after reassigning coefficients with another number of windows), so their
   trials are the units.
-- `Connectivity.jackknife(method, leave_out=...)` requires `leave_out`, which
-  says what each replicate leaves out; it has no default, since the choice
-  changes what the interval includes. `"trial"`, for recordings of several
-  trials, leaves out whole trials (all their tapers), so the interval includes
-  the variability between trials. It needs an expectation that averages trials
-  and at least 3 trials, and is allowed when the tapers within a trial are
-  correlated. `"observation"`, for a single trial, leaves out one trial-taper
-  observation; its interval is too narrow when coupling varies across trials.
-  With one taper per trial its units are whole trials, so it is allowed with
-  `observations_are_independent=False`.
-- `Connectivity.jackknife(method, frequency_bands={name: (low, high)},
-  frequency_reduction="mean")` gives intervals for band statistics: the
-  measure of the data and of every leave-one-out replicate is reduced to the
-  bands (as `frequency_band_reduce` reduces them, with its checks and
-  messages) before the interval is formed, and the result has a band axis in
-  place of the frequency axis. It refuses to leave out tapers of the same
-  samples: different tapers' coefficients are correlated across frequencies
-  within the bandwidth, so in simulation a nominal 95% interval leaving out
-  one taper at a time covered only 43-81% of band means (and band maxima very
-  unevenly, 43-95%), while leaving out trials covered 92-96% of band means at
-  moderate or strong coherence (87% at a weak band-mean coherence of 0.07
-  with 5 trials, from the estimate's bias) and 69-96% of band maxima. Allowed
-  units are whole trials (`leave_out="trial"`,
-  `expectation_type="trials"`, or one taper per trial) and Welch segments,
-  which a new optional `SpectralTransform` attribute,
-  `observations_are_time_segments`, records (`Welch` sets it, labeled
-  results record it, and `Connectivity(..., observations_are_time_segments=
-  True)` states it for coefficients passed directly, which are otherwise
-  taken as tapers; reassigning `fourier_coefficients` resets it to `False`,
-  with a warning if it was `True`). `delay` is reduced on the bins of its `frequency_range`, as in
-  the wrappers, and is refused with a `frequency_resolution` wider than its
-  bin spacing, which leaves the bins between the ones it keeps NaN, so that
-  every band of more than one bin would be NaN. An unknown `frequency_reduction`, or `"integral"`
-  without `frequency_bands`, raises `ValueError`.
-  `transformation="circular"` makes the band mean circular for
-  a measure the package does not know to be a phase. A band integral that
-  reaches the last bin's cell of one-sided coefficients passed directly is
-  refused: they do not record their FFT length, and that cell holds twice the
-  power for an even length (the Nyquist bin) that it holds for an odd one.
-  Bins whose spacing rules an FFT out (a wavelet transform's log-spaced
-  frequencies) are integrated.
-- `Connectivity.jackknife(..., keep_replicates=True)` returns the
-  leave-one-out replicates as `JackknifeResult.replicates`,
-  `(n_replicates, *estimate.shape)`, untransformed, for an interval on any
-  other statistic through `jackknife_confidence_interval` (use
-  `leave_out="trial"` replicates for a statistic combining frequencies). They
-  take `n_replicates` times the memory of the estimate, so they are `None`
-  unless requested. Where observation weights drop a unit from some bins, the
-  replicates hold the measure without each unit in every bin (the estimate,
-  in a bin that never had the unit), and the new
-  `JackknifeResult.replicate_is_valid` marks the replicates that count in
-  each bin. `jackknife_confidence_interval(..., replicate_is_valid=...)` takes
-  that mask and forms each element's interval from the replicates that count
-  in it, with a Student t critical value on their count less one; passing a
-  jackknife's `estimate`, `replicates` and `replicate_is_valid` back, with its
-  `transformation`, `interval_center` and `confidence_level`, reproduces its
-  interval except where `Connectivity.jackknife` clipped a bound into the
-  measure's range. A NaN replicate that counts still makes its element's
-  interval NaN. `JackknifeResult` also gains `frequency_bands` (the
-  mapping that names the band axis), `frequency_reduction`, `leave_out` (the
-  keyword as passed), `leave_out_unit` (what one replicate left out:
-  `"trial"`, `"taper"` or `"segment"`), `interval_center` and
-  `confidence_level` (the level as passed). `n_replicates` counts the
-  replicates, and `jackknife_confidence_interval` sets `replicates` to its
-  input of that name.
-- `Connectivity.jackknife(..., interval_center="bias_corrected")`, and the
-  same keyword of `jackknife_confidence_interval`, center the interval on the
-  jackknife's bias-corrected estimate (on the transformed scale, same
-  half-width) instead of on the estimate (the default, unchanged). It is for
-  band statistics of biased measures: band averaging shrinks the spread but
-  not the bias. The gain depends on the model and the pair: with 10 trials
-  intervals centered on the estimate covered 45-78% for band-mean spectral
-  Granger and 40-94% for partial coherence in simulation, against 92-99%
-  centered on the bias-corrected estimate. It does not help at zero
-  coherence, and lowers band-maximum coverage (from 93-96% to 87.5-94%). At a
-  single frequency the default is already adequate (93-100% coverage, except
-  84-87% for magnitude-squared coherence at zero coherence) and the
-  bias-corrected center can lower it (to 87.5-97% for Granger), so use it for
-  band statistics, not for per-frequency intervals. `Connectivity.jackknife`
-  clips its bounds into the measure's value range, and warns when an interval
-  lay wholly outside it and collapsed onto the boundary (`[0, 0]` for a
-  Granger interval below 0), where it says nothing about the measure's size.
+- `Connectivity.jackknife(method, leave_out=...)`: a bias-corrected estimate,
+  standard error and confidence interval for a real-valued measure, from the
+  measure recomputed without each trial or observation in turn, returned as a
+  `JackknifeResult`. `leave_out` has no default. `"trial"`, for recordings of
+  at least 3 trials, leaves out whole trials, so the interval includes the
+  variability between trials. `"observation"`, for a single trial, leaves out
+  one taper (or `Welch` segment) of one trial; its interval is too narrow when
+  coupling varies across trials. `jackknife_confidence_interval` forms the
+  same interval from replicates of your own.
+  - `frequency_bands={name: (low, high)}` and `frequency_reduction` give
+    intervals for band means and band power, reduced as `frequency_band_reduce`
+    reduces them. Tapers of the same samples may not be left out: they are
+    correlated across nearby frequencies, and in simulation a nominal 95%
+    interval then covered about 45-80% of band means, against 92-96% leaving
+    out trials (87% at weak coherence). Integrals that may reach the Nyquist
+    bin of one-sided coefficients passed directly, and `delay` with a
+    `frequency_resolution` wider than its bin spacing, are refused.
+  - `interval_center="bias_corrected"` centers the interval on the jackknife's
+    bias-corrected estimate, for band statistics of biased measures: with 10
+    trials it covered 92-99% for band-mean spectral Granger and partial
+    coherence, where the default covered 40-94%.
+  - `keep_replicates=True` returns the leave-one-out `replicates`, for an
+    interval on any other statistic through `jackknife_confidence_interval`,
+    and `replicate_is_valid` marks the ones that count in each bin where
+    artifacts drop trials from some time windows.
+  - No interval is a test for coupling; see the Notes of the docstring, which
+    give the measured coverage.
+- `observations_are_time_segments`, an optional `SpectralTransform` attribute
+  and a keyword-only `Connectivity` argument and property: whether a trial's
+  observations are segments of it in time (`Welch` sets it) rather than tapers
+  of the same samples, which `jackknife` with `frequency_bands` needs to know.
+  Labeled results record it. Reassigning `fourier_coefficients` resets it to
+  `False`, with a warning if it was `True`.
 - `Multitaper(line_frequencies=[60, 120])` removes line noise and other
   sinusoidal lines (stimulation artifacts) before the coefficients are
   computed, so every measure uses the cleaned data; the wrappers take it in
@@ -447,9 +398,8 @@ The migration guide for code written against 2.x is
   spatial filters, patterns, or global-coherence vectors are rejected, since
   their sign and phase are arbitrary per frequency; reduce the score variable
   instead.
-- `Connectivity.jackknife` and `jackknife_confidence_interval` provide
-  leave-one-trial/taper bias correction, standard errors, and confidence
-  intervals with automatic variance-stabilizing transformations: log for power,
+- `Connectivity.jackknife` and `jackknife_confidence_interval` form their
+  intervals on a variance-stabilizing scale: log for power,
   `atanh(sqrt(.))` for magnitude-squared coherence (`transformation=
   "fisher_squared"`), and circular for phase.
 - Measures that a single observation fixes whatever the data warn there:

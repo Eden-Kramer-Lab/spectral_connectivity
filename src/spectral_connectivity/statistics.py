@@ -11,7 +11,7 @@ import math
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeAlias, cast, get_args
 
 import numpy as np
 import scipy.special
@@ -47,10 +47,13 @@ __all__ = [
     "power_variance",
 ]
 
+_Transformation: TypeAlias = Literal["identity", "log", "fisher", "fisher_squared", "circular"]
+_IntervalCenter: TypeAlias = Literal["estimate", "bias_corrected"]
+
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class JackknifeResult:
-    """Leave-one-observation-out estimate and Student-t jackknife interval.
+    """Leave-one-out (jackknife) estimate and Student-t interval.
 
     Every array attribute but ``replicates`` has the shape of the underlying
     measure, e.g. ``(n_time, n_nonnegative_frequencies, n_signals, n_signals)``
@@ -66,14 +69,19 @@ class JackknifeResult:
     estimate : array
         The full-sample estimate on the original scale.
     bias_corrected : array
-        Jackknife bias-corrected estimate on the original scale.
+        Jackknife bias-corrected estimate on the original scale. It is not
+        moved into the measure's range, except that a magnitude's (coherence,
+        ``phase_locking_value``, ``imaginary_coherence``) is at least 0: for a
+        spectral Granger value near 0 it can be negative, and lie outside the
+        interval.
     standard_error : array
         Standard error on the original scale (delta method through the
         transformation).
     confidence_interval : tuple of (lower, upper) arrays
-        Confidence bounds on the original scale, formed on the transformed
-        scale as ``estimate -/+ t * standard_error`` with the Student t
-        critical value on ``n_replicates - 1`` degrees of freedom. For the
+        Confidence bounds on the original scale. On the transformed scale they
+        are the center (see ``interval_center``) plus or minus the standard
+        error there times the Student t critical value on ``n_replicates - 1``
+        degrees of freedom. For the
         ``"circular"`` transformation the bounds are wrapped to ``(-pi, pi]``:
         ``lower > upper`` means the interval crosses ``+/-pi`` and is
         ``[lower, pi] U (-pi, upper]``, and a bin whose half-width reaches
@@ -85,7 +93,8 @@ class JackknifeResult:
         ``n_replicates - 1`` degrees of freedom. Where observation weights
         drop different units in different bins (see
         ``Connectivity.n_valid_observations``), the number that count in each
-        bin, an array that broadcasts against the estimate.
+        bin, an array that broadcasts against the estimate: 0 in a bin with
+        fewer than 3, which has no interval.
     transformation : str
         Variance-stabilizing transformation used for the interval.
     confidence_level : float
@@ -98,44 +107,30 @@ class JackknifeResult:
         interval (see the Notes of :meth:`Connectivity.jackknife`).
 
         ``None`` from :meth:`Connectivity.jackknife` unless it was called with
-        ``keep_replicates=True``; then one per observation
-        (``leave_out="observation"``; for ``trials_tapers``, observation ``k``
-        is trial ``k // n_tapers``, taper ``k % n_tapers``) or per trial
-        (``leave_out="trial"``), in order, without the units that observation
-        weights drop from every bin, and band-reduced with
-        ``frequency_bands``. Each is the measure of the data without that
-        unit, everywhere: in a bin that never had the unit (see
-        ``Connectivity.n_valid_observations``) leaving it out removes
-        nothing, so the replicate is the estimate there, and
-        ``replicate_is_valid`` marks it as not counting. Passing ``estimate``,
-        ``replicates`` and ``replicate_is_valid`` back to
-        :func:`jackknife_confidence_interval`, with the result's
-        ``transformation``, ``interval_center`` and ``confidence_level``,
-        reproduces the interval except where :meth:`Connectivity.jackknife`
-        moved a bound into the measure's range, which the function, given no
-        measure, does not: with
-        ``interval_center="bias_corrected"`` the bounds are clipped to the
-        measure's value range (a Granger interval below 0 becomes ``[0, 0]``),
-        and with ``transformation="fisher"`` those of ``phase_locking_value``
-        and ``imaginary_coherence`` are raised to 0. Clip the function's
-        bounds the same way (``np.clip``) to match. The
-        array is the one the interval was computed from, ``n_replicates``
-        times the memory of ``estimate``. From
-        :func:`jackknife_confidence_interval`, the ``replicates`` given (not a
-        copy).
+        ``keep_replicates=True``. They are in the order of the trials, or of
+        the observations (for ``trials_tapers``, trial by trial, each trial's
+        tapers together), skipping units that observation weights drop from
+        every bin. Each is the measure of the data without its unit,
+        band-reduced with ``frequency_bands``; in a bin that never had the unit
+        it is the estimate, and ``replicate_is_valid`` marks it as not
+        counting. From :func:`jackknife_confidence_interval`, the array given
+        (not a copy).
 
         For an interval on another statistic of the measure (a difference
-        between bands, a ratio of two pairs), compute it from ``estimate``
-        and from each replicate and pass both to
-        :func:`jackknife_confidence_interval`. A statistic that combines bins
-        with different units (a difference between two time windows that
-        artifacts took different trials from) changes when a unit any of
-        those bins has is left out, so a replicate counts in it when it counts
-        in any of them: pass the elementwise OR of their entries of
-        ``replicate_is_valid``. Passing none counts every replicate, also
-        those of units none of the bins has (a trial only a third window
-        kept), which leave the statistic unchanged and make its interval too
-        narrow.
+        between bands, a ratio of two pairs), compute the statistic from
+        ``estimate`` and from each replicate, and pass both to
+        :func:`jackknife_confidence_interval` with ``replicate_is_valid``. For
+        a statistic that combines bins, such as a difference between two time
+        windows, pass the elementwise OR of those bins' entries of
+        ``replicate_is_valid``; counting every replicate instead makes the
+        interval too narrow.
+
+        ``estimate`` and ``replicates`` themselves, passed back with the
+        result's ``replicate_is_valid``, ``transformation``,
+        ``interval_center`` and ``confidence_level``, reproduce its interval,
+        except that only :meth:`Connectivity.jackknife` knows the measure: it
+        moves bounds into the measure's range (``np.clip`` does the same), and
+        does not warn that ``phase_locking_value`` is 1 on the diagonal.
     frequency_bands : dict of str to (float, float), or None
         The bands of :meth:`Connectivity.jackknife`'s ``frequency_bands``, in
         the order of the estimate's band axis (``list(frequency_bands)`` names
@@ -145,10 +140,9 @@ class JackknifeResult:
         How :meth:`Connectivity.jackknife` combined each band's bins (its
         ``frequency_reduction``); ``None`` when the frequencies were kept, and
         from :func:`jackknife_confidence_interval`.
-    interval_center : {"estimate", "bias_corrected"} or None
+    interval_center : {"estimate", "bias_corrected"}
         What the interval is centered on, on the transformed scale (see
-        :func:`jackknife_confidence_interval`); ``None`` for a result built
-        directly.
+        :func:`jackknife_confidence_interval`).
     leave_out : {"observation", "trial"} or None
         :meth:`Connectivity.jackknife`'s ``leave_out`` as it was passed;
         ``None`` from :func:`jackknife_confidence_interval`, which is given
@@ -180,15 +174,15 @@ class JackknifeResult:
     standard_error: NDArray[np.floating]
     confidence_interval: tuple[NDArray[np.floating], NDArray[np.floating]]
     n_replicates: int | NDArray[np.integer]
-    transformation: str
+    transformation: _Transformation
+    interval_center: _IntervalCenter
     confidence_level: float
     replicates: NDArray[np.floating] | None = None
     frequency_bands: Mapping[str, tuple[float, float]] | None = None
-    frequency_reduction: str | None = None
-    leave_out: str | None = None
-    interval_center: str | None = None
+    frequency_reduction: Literal["mean", "integral"] | None = None
+    leave_out: Literal["observation", "trial"] | None = None
     replicate_is_valid: NDArray[np.bool_] | None = None
-    leave_out_unit: str | None = None
+    leave_out_unit: Literal["trial", "taper", "segment"] | None = None
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -480,8 +474,8 @@ _TOO_FEW_REPLICATES_CONSEQUENCE = (
     ", too few for a leave-one-out interval, so the bias-corrected estimate, "
     "standard error and bounds are NaN there."
 )
-_JACKKNIFE_TRANSFORMATIONS = ("identity", "log", "fisher", "fisher_squared", "circular")
-_INTERVAL_CENTERS = ("estimate", "bias_corrected")
+_JACKKNIFE_TRANSFORMATIONS = get_args(_Transformation)
+_INTERVAL_CENTERS = get_args(_IntervalCenter)
 
 
 def _validate_interval_center(interval_center: object) -> None:
@@ -511,10 +505,8 @@ def jackknife_confidence_interval(
     replicates: NDArray[np.floating],
     *,
     confidence_level: float = 0.95,
-    transformation: Literal[
-        "identity", "log", "fisher", "fisher_squared", "circular"
-    ] = "identity",
-    interval_center: Literal["estimate", "bias_corrected"] = "estimate",
+    transformation: _Transformation = "identity",
+    interval_center: _IntervalCenter = "estimate",
     replicate_is_valid: NDArray[np.bool_] | None = None,
 ) -> JackknifeResult:
     """Summarize leave-one-out replicates with a jackknife confidence interval.
@@ -524,8 +516,8 @@ def jackknife_confidence_interval(
     estimate : array, shape (...)
         Full-sample estimate of a real-valued measure.
     replicates : array, shape (n_replicates, ...)
-        Replicates with one observation omitted each, stacked on the first
-        axis; the remaining axes must match ``estimate``. A NaN replicate is
+        Replicates with one unit (a trial, taper or segment) omitted each,
+        stacked on the first axis; the remaining axes must match ``estimate``. A NaN replicate is
         an undefined value of the measure and makes its element's interval
         NaN; mark a replicate that should not count with
         ``replicate_is_valid`` instead.
@@ -549,12 +541,13 @@ def jackknife_confidence_interval(
         per-frequency intervals or band maxima: see :meth:`Connectivity.jackknife`.
         No measure is known here, so the bounds are not clipped into a value
         range: a bias-corrected interval of a nonnegative measure can lie
-        below 0 (``Connectivity.jackknife`` clips it). Only
-        ``"fisher_squared"`` keeps its bounds in ``[0, 1]``, so there an
-        interval wholly below 0 is ``[0, 0]``, without a warning.
-    replicate_is_valid : array of bool, optional
-        Which replicates count in each element: an array that broadcasts
-        against ``replicates``, ``False`` where a replicate left out a
+        below 0 (``Connectivity.jackknife`` clips it), except that ``"log"``
+        bounds are positive and ``"fisher_squared"`` bounds are in ``[0, 1]``,
+        where an interval wholly below 0 is ``[0, 0]``, without a warning.
+    replicate_is_valid : array of bool, shape (n_replicates, ...), optional
+        Which replicates count in each element: the replicate axis and every
+        other axis of ``replicates``, those of length 1 where the elements
+        share the entry, ``False`` where a replicate left out a
         unit the element never had, so that leaving it out removed nothing
         (``JackknifeResult.replicate_is_valid`` of
         :meth:`Connectivity.jackknife`, where observation weights drop a unit
@@ -646,14 +639,24 @@ def jackknife_confidence_interval(
                 f"{replicate_is_valid.dtype}."
             )
             raise TypeError(msg)
-        try:
-            broadcast_shape = np.broadcast_shapes(replicate_is_valid.shape, replicates.shape)
-        except ValueError:
-            broadcast_shape = None
-        if broadcast_shape != replicates.shape:
+        # Every axis is required: without the replicate axis, one entry per
+        # replicate could be read as one per element.
+        if (
+            replicate_is_valid.ndim != replicates.ndim
+            or len(replicate_is_valid) != len(replicates)
+            or any(
+                length not in (1, full_length)
+                for length, full_length in zip(
+                    replicate_is_valid.shape, replicates.shape, strict=True
+                )
+            )
+        ):
             msg = (
-                "replicate_is_valid must broadcast against replicates, of shape "
-                f"{replicates.shape}; got shape {replicate_is_valid.shape}."
+                "replicate_is_valid must have the replicate axis and every other "
+                f"axis of replicates, of shape {replicates.shape}, those of length "
+                "1 where the elements share an entry; got shape "
+                f"{replicate_is_valid.shape}. For one entry per replicate, pass "
+                f"it with shape {(len(replicates), *(1,) * estimate_array.ndim)}."
             )
             raise ValueError(msg)
     return _jackknife_interval(
@@ -678,11 +681,11 @@ def _jackknife_interval(
     replicates: NDArray[np.floating],
     *,
     confidence_level: float,
-    transformation: str,
-    interval_center: str = "estimate",
-    replicate_is_valid: NDArray[np.bool_] | None = None,
+    transformation: _Transformation,
+    interval_center: _IntervalCenter,
+    replicate_is_valid: NDArray[np.bool_] | None,
+    describe_too_few: Callable[[int, int, int], str],
     saturated_by_construction: NDArray[np.bool_] | bool = False,
-    describe_too_few: Callable[[int, int, int], str] | None = None,
 ) -> JackknifeResult:
     """The jackknife interval of validated replicates: the one core of
     :func:`jackknife_confidence_interval` and ``Connectivity.jackknife``.
@@ -693,23 +696,25 @@ def _jackknife_interval(
     replicates : NDArray[floating], shape (n_replicates, ...)
     confidence_level : float
     transformation : {"identity", "log", "fisher", "fisher_squared", "circular"}
-    interval_center : {"estimate", "bias_corrected"}, default="estimate"
+    interval_center : {"estimate", "bias_corrected"}
         The point of the transformed scale the interval is centered on.
     replicate_is_valid : NDArray[bool], optional
-        Which replicates count in each element, broadcastable against
-        ``replicates``; every one when ``None``. An element left with fewer
+        Which replicates count in each element, shape ``(n_replicates, ...)``
+        with axes of length 1 where elements share an entry; every one when
+        ``None``. An element left with fewer
         than ``min(_MIN_JACKKNIFE_REPLICATES, n_replicates)`` is NaN.
     saturated_by_construction : NDArray[bool] or bool, default=False
         Entries at ``|coherence| == 1`` by definition (phase_locking_value's
         diagonal), which the saturation warning does not count.
-    describe_too_few : callable, optional
+    describe_too_few : callable
         ``(n_elements_with_too_few, n_elements, threshold) -> str``, the
         caller's opening of the warning that elements have too few replicates
-        (elements with none are not counted); no warning when ``None``.
+        (elements with none are not counted).
     """
     n_replicates = replicates.shape[0]
-    given_replicate_is_valid = replicate_is_valid
-    counted = True if replicate_is_valid is None else replicate_is_valid
+    # As the result records it: float32 arithmetic would give another interval.
+    confidence_level = float(confidence_level)
+    counted: Any = True if replicate_is_valid is None else replicate_is_valid
     if transformation == "identity":
         transformed_estimate = estimate
         transformed_replicates = replicates
@@ -765,48 +770,31 @@ def _jackknife_interval(
     else:
         # Unwrap every replicate onto the branch nearest the full estimate.
         transformed_estimate = estimate
-        transformed_replicates = estimate + np.angle(np.exp(1j * (replicates - estimate)))
+        transformed_replicates = estimate + _wrap_phase(replicates - estimate)
         inverse = _wrap_phase
         derivative = np.ones_like(estimate)
 
     counts: Any = n_replicates
-    if replicate_is_valid is None:
-        replicate_mean = np.mean(transformed_replicates, axis=0)
-        squared_deviations = np.sum((transformed_replicates - replicate_mean) ** 2, axis=0)
-    else:
-        # One entry per replicate on the first axis, so that the counts below
-        # are of replicates: a mask without that axis, or of length 1 along
-        # it, marks elements, the same for every replicate.
-        replicate_is_valid = np.broadcast_to(
-            replicate_is_valid,
-            np.broadcast_shapes(
-                replicate_is_valid.shape, (n_replicates,) + (1,) * (replicates.ndim - 1)
-            ),
-        )
+    if replicate_is_valid is not None:
         n_valid = np.sum(replicate_is_valid, axis=0)
         threshold = min(_MIN_JACKKNIFE_REPLICATES, n_replicates)
         too_few = n_valid < threshold
         # An element without any replicate is undefined anyway: not counted.
         n_too_few = int(np.count_nonzero(too_few & (n_valid > 0)))
-        if n_too_few and describe_too_few is not None:
+        if n_too_few:
             warnings.warn(
                 describe_too_few(n_too_few, too_few.size, threshold)
                 + _TOO_FEW_REPLICATES_CONSEQUENCE,
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
             )
-        if too_few.any():
-            replicate_is_valid = replicate_is_valid & ~too_few
-        valid = np.broadcast_to(replicate_is_valid, replicates.shape)
-        counts = np.sum(replicate_is_valid, axis=0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            replicate_mean = (
-                np.sum(np.where(valid, transformed_replicates, 0.0), axis=0) / counts
-            )
-            squared_deviations = np.sum(
-                np.where(valid, (transformed_replicates - replicate_mean) ** 2, 0.0), axis=0
-            )
+        counted = replicate_is_valid & ~too_few
+        counts = np.where(too_few, 0, n_valid)
     with np.errstate(invalid="ignore", divide="ignore"):
+        replicate_mean = np.sum(transformed_replicates, axis=0, where=counted) / counts
+        squared_deviations = np.sum(
+            (transformed_replicates - replicate_mean) ** 2, axis=0, where=counted
+        )
         bias_corrected_transformed = (
             counts * transformed_estimate - (counts - 1) * replicate_mean
         )
@@ -829,10 +817,10 @@ def _jackknife_interval(
         confidence_interval=(lower, upper),
         n_replicates=counts,
         transformation=transformation,
-        confidence_level=float(confidence_level),
+        confidence_level=confidence_level,
         replicates=replicates,
         interval_center=interval_center,
-        replicate_is_valid=given_replicate_is_valid,
+        replicate_is_valid=replicate_is_valid,
     )
 
 
