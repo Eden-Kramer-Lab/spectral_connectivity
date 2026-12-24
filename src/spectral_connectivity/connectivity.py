@@ -3724,9 +3724,11 @@ class Connectivity:
               magnitude-squared measures in ``[0, 1]``: ``magnitude_squared_coherence``
               and ``partial_coherence``;
             - ``"fisher"`` (``atanh(.)``) for the magnitudes in ``[0, 1]``:
-              ``phase_locking_value`` and ``imaginary_coherence``. For these
-              two measures the Fisher lower bound and bias-corrected estimate
-              are clamped at 0, since a magnitude cannot be negative;
+              ``phase_locking_value`` and ``imaginary_coherence``, and for
+              ``weighted_phase_lag_index`` in ``[-1, 1]``. For the two
+              magnitudes the Fisher lower bound and bias-corrected estimate
+              are clamped at 0, since a magnitude cannot be negative; those of
+              the signed ``weighted_phase_lag_index`` are not;
             - ``"circular"`` for ``coherence_phase``;
             - ``"identity"`` for every other measure.
 
@@ -3918,6 +3920,15 @@ class Connectivity:
           excludes 0 in 5% of datasets at 5 observations but 14% at 100; at a
           high true PLV it under-covers (85-95% at a true PLV of 0.82, 76-90%
           at 0.93).
+        - ``weighted_phase_lag_index`` (``fisher``), leaving out trials: 94-97%
+          at a true index of 0-0.86 with 3 to 40 trials of 3 or 5 tapers, where
+          an ``"identity"`` interval covered 85-95% and could pass +/-1.
+          Fisher's transform is the established scale for coherence; for this
+          index it is chosen for that coverage, not derived. An interval of a
+          saturated estimate (exactly +/-1, with a warning) is a point. With
+          one taper per trial the estimate saturated in 6-30% of datasets of
+          5 trials, and the interval covered 70-94%. Nearer +/-1 more trials
+          are needed: at 0.975 with 5 tapers, 91% with 5 and 96% with 10.
         - ``coherence_phase`` (``circular``): under-covers when coherence is
           weak (77-88% at a true ``|coherency|`` of 0.1, 84-93% at 0.2,
           87-94% at 0.3, against 92-95% at 0.6).
@@ -4162,6 +4173,9 @@ class Connectivity:
                 resolved_transformation = "fisher_squared"
             elif method in _NONNEGATIVE_MAGNITUDE_MEASURES:
                 # Unsquared magnitudes in [0, 1]: Fisher's atanh applies directly.
+                resolved_transformation = "fisher"
+            elif method == "weighted_phase_lag_index":
+                # Signed, in [-1, 1]: atanh too, but its bounds are not clamped.
                 resolved_transformation = "fisher"
             elif method == "coherence_phase":
                 resolved_transformation = "circular"

@@ -1815,7 +1815,7 @@ def test_jackknife_log_warns_on_non_positive_values():
 
 
 def test_jackknife_fisher_warns_at_saturated_coherence():
-    with pytest.warns(UserWarning, match="saturated coherence"):
+    with pytest.warns(UserWarning, match="are saturated"):
         jackknife_confidence_interval(
             np.array(1.0),
             np.array([0.99, 1.0, 0.995]),
@@ -1832,7 +1832,7 @@ def test_jackknife_fisher_counts_values_an_ulp_below_one_as_saturated(
 ):
     """A saturated estimate often lands a few ulp below 1; the atanh clip pins
     it all the same, so the warning must count it, not only exact 1s."""
-    with pytest.warns(UserWarning, match=r"1 value\(s\) sit at saturated coherence"):
+    with pytest.warns(UserWarning, match=r"1 value\(s\) are saturated"):
         jackknife_confidence_interval(
             np.array([saturated, 0.5]),
             np.array([[saturated, 0.4], [saturated, 0.5], [saturated, 0.6]]),

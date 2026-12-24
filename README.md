@@ -414,7 +414,9 @@ includes the variability between trials. (For a single trial,
 `leave_out="observation"` leaves out one taper at a time.) It returns a
 bias-corrected estimate, standard error, and confidence interval, and applies
 a variance-stabilizing transformation automatically: log for power,
-`atanh(sqrt(.))` for magnitude-squared coherence, and circular for phase.
+`atanh(sqrt(.))` for magnitude-squared coherence, `atanh(.)` for the
+phase-locking value, imaginary coherence, and weighted phase lag index, and
+circular for phase.
 For a band value, `jackknife(method, leave_out="trial", frequency_bands=...)`
 reduces every replicate to the bands first (see the
 [recipe](docs/cookbook.md#intervals-for-band-statistics)).
