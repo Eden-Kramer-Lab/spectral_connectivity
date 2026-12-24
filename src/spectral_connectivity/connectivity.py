@@ -2635,6 +2635,31 @@ class Connectivity:
         """
         return self._frequencies
 
+    @property
+    def _known_nyquist_frequency(self) -> float | None:
+        """The Nyquist frequency in the units of ``frequencies``, if known.
+
+        Two-sided coefficients give their FFT length, which places it: on the
+        last non-negative bin for an even length, and half a bin above it for
+        an odd one. One-sided coefficients do not, and nothing in them tells an
+        even length's Nyquist bin from an odd length's last bin (a real
+        signal's are real at Nyquist, but can be real anywhere): only the
+        record of a transform of this package does.
+        """
+        n_fft_samples = len(self._frequencies)
+        if self._is_one_sided or n_fft_samples < 2:
+            return self._nyquist_frequency
+        # The arithmetic stays in the grid's precision (float32 at least), which
+        # rounds a rate back to within a unit in its last place: a 3-bin float32
+        # grid of a 100 Hz rate gives 50.0. Converted before abs: an integer
+        # grid's Nyquist bin can be its dtype's minimum.
+        frequencies = self.all_frequencies
+        precision = np.result_type(frequencies.dtype, np.float32).type
+        nyquist = abs(precision(frequencies[n_fft_samples // 2]))
+        if n_fft_samples % 2:
+            nyquist = nyquist * precision(n_fft_samples) / precision(n_fft_samples - 1)
+        return float(nyquist)
+
     @cached_property
     def _power(self) -> NDArray[np.floating]:
         # Reused by coherency and directed measures; the input setters discover
@@ -3552,7 +3577,6 @@ class Connectivity:
             _band_reducer,
             _delay_bands_message,
             _frequency_reduced_message,
-            _may_be_fft_bins,
             _refuse_bands_in_the_last_cell,
             _requests_two_sided_density,
         )
@@ -3605,18 +3629,7 @@ class Connectivity:
                     method_kwargs.get("frequencies_of_interest"),
                 ).mask
             ]
-        is_integral = frequency_reduction == "integral"
-        # The Nyquist bin, whose cell an integral folds, is the last bin of an
-        # even FFT length. Two-sided coefficients give their length. One-sided
-        # coefficients do not, and nothing in them tells an even length's
-        # Nyquist bin from an odd length's last bin (a real signal's
-        # coefficients are real at Nyquist, but can be real anywhere): only a
-        # recorded Nyquist frequency says whether the last bin lies on it.
-        nyquist_frequency = None
-        if is_integral and self._is_one_sided:
-            nyquist_frequency = self._nyquist_frequency
-        elif is_integral and len(self._frequencies) % 2 == 0:
-            nyquist_frequency = float(self.frequencies[-1])
+        nyquist_frequency = self._known_nyquist_frequency
         reducer = _band_reducer(
             frequencies,
             frequency_bands,
@@ -3626,16 +3639,12 @@ class Connectivity:
             nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-        if (
-            is_integral
-            and self._is_one_sided
-            and self._nyquist_frequency is None
-            and _may_be_fft_bins(self.frequencies)
-        ):
+        if frequency_reduction == "integral" and nyquist_frequency is None:
             # The bands are valid here, on a grid of at least two bins.
             _refuse_bands_in_the_last_cell(
                 self.frequencies,
-                dict(zip(frequency_bands, reducer.bounds, strict=True)),
+                frequency_bands,
+                computed_frequencies=self.frequencies,
                 source="one-sided coefficients record",
                 remedy="Pass the two-sided coefficients (np.fft.fft, with "
                 "frequencies from np.fft.fftfreq)",
@@ -3765,11 +3774,14 @@ class Connectivity:
             Band power counts the bins at 0 Hz and the Nyquist frequency once
             and every other bin twice, and one-sided coefficients do not say
             whether their last bin is the Nyquist bin. Unless they come from a
-            transform of this package, an integral over a band that goes above
-            the midpoint of their last two bins is therefore refused: end the
-            band there, or pass two-sided coefficients. (Bins that cannot be an
-            FFT's, such as a wavelet transform's log-spaced frequencies, are
-            integrated.)
+            transform of this package, an integral over a band that takes only
+            part of the last bin's cell (half a bin either side of it) is
+            therefore refused: end the band at or below the midpoint of the
+            last two bins, or half a bin or more above the last one, or pass
+            two-sided coefficients. (Where the bin before the last one was
+            removed, a band that takes all of the cell is refused too. Bins
+            that cannot be an FFT's, such as a wavelet transform's log-spaced
+            frequencies, are integrated.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
@@ -3845,9 +3857,10 @@ class Connectivity:
             refuses, ``"integral"`` with ``one_sided=False``, a measure
             without a frequency axis (``phase_slope_index``, ``group_delay``),
             ``delay`` with a ``frequency_resolution`` wider than its bin
-            spacing, an ``"integral"`` band that may reach the Nyquist bin of
-            one-sided coefficients (see ``frequency_reduction``), and leaving
-            out tapers of the same samples (see Notes).
+            spacing, an ``"integral"`` band that takes part of what may be the
+            Nyquist bin's cell of one-sided coefficients (see
+            ``frequency_reduction``), and leaving out tapers of the same
+            samples (see Notes).
 
             For ``phase_slope_index`` leaving out tapers when the expectation
             averages at least 3 trials: pass ``leave_out="trial"``.

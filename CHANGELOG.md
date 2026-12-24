@@ -189,9 +189,9 @@ The migration guide for code written against 2.x is
     `phase_slope_index` refuses it when there are at least 3 trials to leave
     out instead. A band mean of `coherence_phase` whose bins' phases are spread
     around the circle (a lag that turns the phase a full cycle across the band)
-    warns. Integrals that may reach the Nyquist bin of one-sided coefficients
-    passed directly, and `delay` with a `frequency_resolution` wider than its
-    bin spacing, are refused.
+    warns. Integrals that take part of the last bin's cell of one-sided
+    coefficients passed directly, and `delay` with a `frequency_resolution`
+    wider than its bin spacing, are refused.
   - `interval_center="bias_corrected"` centers the interval on the jackknife's
     bias-corrected estimate, for band means of coherence, phase-locking value,
     partial coherence and spectral Granger. Averaging a band shrinks the spread
@@ -1024,8 +1024,10 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 
 - *Unreleased:* band integrals end the last bin's cell at the Nyquist
   frequency, where that is known. Where the bin before the last one had been
-  removed, the cell reached past it: a flat density of 1 on bins 0, 1, 2 and 4
-  Hz with a Nyquist frequency of 4.5 Hz integrated to 5.5 instead of 5.
+  removed (or dropped by `frequency_decimation`), the cell reached past it: a
+  flat density of 1 on bins 0, 1, 2 and 4 Hz with a Nyquist frequency of 4.5 Hz
+  integrated to 5.5 instead of 5. Where it is not known, a band that takes any
+  of such a cell is refused.
 - *Unreleased:* the jackknife's whole-circle and saturated-coherence
   (Fisher boundary) warnings point at the caller's line, not at the package's
   internals. They did from `jackknife_confidence_interval`, but from
@@ -1553,6 +1555,33 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   at 8 Hz). An integrated band is labeled `"Band power"` or `"Band
   cross-power"` in `(units)^2` rather than keeping the density's `"Power
   spectral density"` label and `(units)^2/Hz`.
+- *Unreleased:* An `"integral"` band that takes only part of the last bin's
+  cell of a one-sided result now raises `ValueError` when nothing records
+  whether that bin is the Nyquist bin: for one-sided coefficients given to
+  `fourier_connectivity` with a frequency coordinate in Hz, and for a one-sided
+  transform passed to `connectivity_to_xarray` that records no rate, in the
+  wrapper and in `frequency_band_reduce` applied to its result. Such a grid
+  starting at 0 Hz had its last bin taken for the Nyquist bin whatever the FFT
+  length, but an odd length has none, and a band ending on the last bin came
+  out too high there (12.68 where the same data as two-sided coefficients gave
+  6.34, for 9 samples). The coefficients do not reveal the length, so even
+  lengths, which were right, are refused too, and so are evenly or octave-spaced
+  wavelet frequencies, which could be an FFT's. End the band at or below the
+  midpoint of the last two bins or at least half a bin above the last one, pass
+  the two-sided coefficients, or record the Nyquist frequency with
+  `result.assign_attrs(nyquist_frequency=...)` and reduce that; the
+  `frequency_band_reduce` docstring has the details.
+- *Unreleased:* Results of two-sided coefficients with no known sampling rate
+  record `nyquist_frequency` from their FFT length: the last non-negative bin
+  for an even length, half a bin above it for an odd one. Band power up to the
+  last bin of a two-sided transform of odd length that records no rate was too
+  high, as above.
+- *Unreleased:* `frequency_band_reduce` refuses to integrate a result whose
+  recorded `nyquist_frequency` lies below its last bin, which no grid can have.
+  It was read as "no Nyquist bin", which halved the last bin's share of a band
+  ending there.
+- *Unreleased:* Band integrals on a frequency coordinate of small integers (such
+  as int16 above 16383 Hz) no longer overflow, which gave wrong band power.
 - *Unreleased:* Band integrals keep the Nyquist bin of a frequency coordinate
   that does not hold the Nyquist frequency exactly. The last bin is at
   `nyquist_frequency` by the rule that places a bin on a band's bound, so a

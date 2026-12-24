@@ -21,6 +21,7 @@ from spectral_connectivity import (
     SpectralTransform,
     VARSpectrum,
     Welch,
+    connectivity_to_xarray,
 )
 from tests._backend_helpers import to_host
 
@@ -338,3 +339,74 @@ def test_documented_scaling_makes_power_a_density(one_sided, n_samples):
     np.testing.assert_allclose(
         np.sum(power[0], axis=0) * frequency_step, transform.energy, rtol=1e-12
     )
+
+
+@pytest.mark.parametrize("n_samples", [16, 15], ids=["even", "odd"])
+def test_band_power_up_to_the_last_bin_without_a_recorded_rate(n_samples):
+    """A transform that records no sampling rate. Two-sided coefficients give
+    their FFT length, which places Nyquist on the grid: on the last bin for an
+    even length, whose folded cell a band ending there holds whole, and half a
+    bin above it for an odd one, where the band holds the half of the cell
+    below the bin. One-sided coefficients give no length: nothing is recorded,
+    and the band is refused, while one below the last cell is integrated to
+    what the two-sided coefficients give."""
+    sampling_frequency = 250.0
+    time_series = np.random.default_rng(4).standard_normal((n_samples, 6, N_SIGNALS))
+    two_sided, one_sided = (
+        _DensityScaledTransform(time_series, sampling_frequency, is_one_sided)
+        for is_one_sided in (False, True)
+    )
+    assert not hasattr(two_sided, "sampling_frequency")
+    step = sampling_frequency / n_samples
+
+    density = connectivity_to_xarray(two_sided, method="power")
+    top = float(density.frequency[-1])
+    bands = {"below": (step, top - step / 2), "top": (top - step / 2, top)}
+
+    def band_power(transform, names):
+        return connectivity_to_xarray(
+            transform,
+            method="power",
+            frequency_bands={name: bands[name] for name in names},
+            frequency_reduction="integral",
+        )
+
+    assert density.attrs["nyquist_frequency"] == pytest.approx(125.0, rel=1e-12)
+    from_two_sided = band_power(two_sided, ["below", "top"])
+    np.testing.assert_allclose(
+        from_two_sided.sel(band="top").values,
+        density.isel(frequency=-1).values * step * (0.5 if n_samples % 2 else 1.0),
+        rtol=1e-12,
+    )
+
+    assert "nyquist_frequency" not in connectivity_to_xarray(one_sided, method="power").attrs
+    np.testing.assert_allclose(
+        band_power(one_sided, ["below"]).values,
+        from_two_sided.sel(band=["below"]).values,
+        rtol=1e-12,
+    )
+    with pytest.raises(ValueError, match=r"band 'top': .*records no Nyquist frequency"):
+        band_power(one_sided, ["below", "top"])
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("n_samples", [2, 3, 89])
+def test_two_sided_coefficients_record_the_nyquist_frequency_of_their_grid(n_samples, dtype):
+    """Two bins are enough to place it, and it is rounded as the grid is:
+    exactly 50 Hz also from a float32 grid."""
+    transform = _MinimalTransform(
+        np.ones((1, 4, 1, n_samples, 2), dtype=complex),
+        np.fft.fftfreq(n_samples, 1 / 100).astype(dtype),
+    )
+    result = connectivity_to_xarray(transform, method="power")
+    assert result.attrs["nyquist_frequency"] == 50.0
+
+
+def test_a_two_sided_transform_of_one_bin_records_no_nyquist_frequency():
+    """One bin at 0 Hz places no Nyquist frequency, and power is computed."""
+    transform = _MinimalTransform(
+        np.arange(1.0, 9.0).reshape(1, 4, 1, 1, 2) + 0j, np.array([0.0])
+    )
+    result = connectivity_to_xarray(transform, method="power")
+    np.testing.assert_allclose(result.values.ravel(), [21.0, 30.0])
+    assert "nyquist_frequency" not in result.attrs

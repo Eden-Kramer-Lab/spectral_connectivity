@@ -17,7 +17,6 @@ from spectral_connectivity._frequency_bands import (
     _check_frequency_operations,
     _crop_frequency_range,
     _decimate_and_reduce_frequencies,
-    _nyquist_frequency,
     _reduce_frequency_bands,
     _requests_two_sided_density,
     _with_frequency_attrs,
@@ -409,14 +408,42 @@ def frequency_band_reduce(
     the uncropped grid themselves when given ``frequency_range`` together with
     ``frequency_bands``.
 
-    The Nyquist frequency is each variable's ``nyquist_frequency`` provenance
-    attr (0.5 cycles/sample on normalized Fourier grids, half the sampling rate
-    wherever that is known) or the released ``mt_nyquist_frequency``
-    compatibility attr, and otherwise ``result``'s own. If none is recorded,
-    the last bin of a grid starting at 0 Hz is taken to be the Nyquist bin, so
-    reduce such a result before cropping it. Existing ``band``,
-    ``band_lower``, ``band_upper``, or ``valid_time_band`` coordinates are
-    discarded, with a warning: band reduction defines its own.
+    An integral up to the top of the grid depends on the Nyquist frequency
+    (half the sampling rate), because only an even FFT length has a bin there.
+    It is read from each variable's ``nyquist_frequency`` attr
+    (``mt_nyquist_frequency`` on a 2.x result), and otherwise from
+    ``result``'s own. This package's results have it unless they come from
+    one-sided coefficients in Hz: ``np.fft.rfft`` or wavelet output given to
+    :func:`fourier_connectivity`, or a one-sided transform of your own. For
+    those, an ``"integral"`` band that takes only part of the last bin's cell
+    (half a bin either side of it) raises ``ValueError``, here and in the
+    wrappers. Do one of the following:
+
+    - choose a band that takes none of that cell (ends at or below the midpoint
+      of the last two bins) or all of it (ends half a bin or more above the
+      last bin). Where the bin before the last one was removed or decimated,
+      only a band that takes none of it is integrated;
+    - compute the result from the two-sided coefficients;
+    - record the Nyquist frequency on the unreduced result, with
+      ``result.assign_attrs(nyquist_frequency=...)``: the last bin of the
+      computed grid for an even FFT length, and half a bin above it for an odd
+      one;
+    - if ``result`` was cropped or decimated, give the wrapper
+      ``frequency_range`` or ``frequency_decimation`` together with the bands
+      instead. Only the wrapper knows whether the last bin was dropped.
+
+    Frequencies that cannot be an FFT's, such as most log-spaced ones, are
+    integrated without this check; octaves (2, 4, 8, ... Hz) could be an FFT's
+    bins with some removed, and are checked. A result without this package's
+    attributes (made elsewhere, or by an xarray operation that dropped them) is
+    not checked either: the last bin of a grid starting at 0 Hz is taken to be
+    the Nyquist bin, so record ``nyquist_frequency`` first if the FFT length is
+    odd or the result was cropped. If you convert the ``frequency`` coordinate
+    to other units, convert ``nyquist_frequency`` and ``frequency_bin_spacing``
+    too.
+
+    Existing ``band``, ``band_lower``, ``band_upper``, or ``valid_time_band``
+    coordinates are discarded, with a warning: band reduction defines its own.
     """
     return _with_frequency_grid_metadata(
         _reduce_frequency_bands(
@@ -424,12 +451,6 @@ def frequency_band_reduce(
             frequency_bands,
             frequency_reduction=frequency_reduction,
             circular=circular,
-            nyquist_frequency=_nyquist_frequency(
-                result.attrs,
-                np.asarray(result.coords["frequency"].values)
-                if "frequency" in result.coords
-                else None,
-            ),
         )
     )
 
@@ -739,7 +760,11 @@ def connectivity_to_xarray(
         :func:`multitaper_connectivity`.
     frequency_reduction : {"mean", "integral"}, default="mean"
         Band reduction, as in :func:`multitaper_connectivity`; ``"integral"``
-        needs ``frequency_bands``.
+        needs ``frequency_bands``. The result of a one-sided transform of your
+        own does not record whether its last bin is the Nyquist bin (a
+        ``sampling_frequency`` attribute is not read), so an integral that
+        takes only part of that bin's cell raises ``ValueError``; see the Notes
+        of :func:`frequency_band_reduce` for what to do.
     connectivity_kwargs : mapping, optional
         Settings for the measure, e.g. ``{"pairs": [(0, 1)]}`` for
         ``subset_pairwise_spectral_granger_prediction`` or
@@ -1307,8 +1332,6 @@ def _labeled_measures(
         frequency_decimation=frequency_decimation,
         frequency_bands=frequency_bands,
         frequency_reduction=frequency_reduction,
-        # The computed grid's, before the crop can make an interior bin the last.
-        nyquist_frequency=_nyquist_frequency(shared_attrs, frequencies),
         kept=kept,
     )
     _warn_deprecated_measure_names(output_names)
@@ -2184,7 +2207,10 @@ def fourier_connectivity(
         ``Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)``.
     frequency_reduction : {"mean", "integral"}, default="mean"
         Within-band reduction used with ``frequency_bands``, which
-        ``"integral"`` needs.
+        ``"integral"`` needs. One-sided coefficients in Hz do not say whether
+        their last bin is the Nyquist bin, so an integral that takes only part
+        of that bin's cell raises ``ValueError``; see the Notes of
+        :func:`frequency_band_reduce` for what to do.
     time_dim, trial_dim, taper_dim, frequency_dim, signal_dim : hashable, optional
         DataArray dimension names for each axis role, when they cannot be
         inferred from common names.
@@ -2360,34 +2386,14 @@ def fourier_connectivity(
         "is_one_sided": one_sided,
         "one_sided_inferred": is_one_sided is None and inferred_one_sided,
     }
-    all_frequencies = connectivity.all_frequencies
     if signal_metadata.n_trials is not None:
         metadata["n_trials"] = signal_metadata.n_trials
     if frequency_units == "cycles/sample":
         # The normalized grid establishes a Nyquist coordinate, not a physical
         # sampling rate in Hz. Retain it for integration after cropping.
         metadata["nyquist_frequency"] = 0.5
-    elif not one_sided and all_frequencies.size > 1:
-        # Bin n_fft // 2 of an FFT-order grid is the farthest from 0 Hz, so its
-        # rounding moves the rate least. For an even n_fft it is the Nyquist
-        # bin itself: the recorded Nyquist frequency is that bin's stored value
-        # whatever the grid's rounding. An odd n_fft has no Nyquist bin: its top
-        # bin is n_fft // 2 bins of sampling_frequency / n_fft above zero. The
-        # arithmetic stays in the grid's precision (float32 at least), which
-        # rounds the rate back to within a unit in its last place: a 3-bin
-        # float32 grid of a 100 Hz rate records 100.0.
-        n_fft = all_frequencies.size
-        precision = np.result_type(all_frequencies.dtype, np.float32).type
-        # Converted before abs: an integer grid's Nyquist bin can be its
-        # dtype's minimum, which has no absolute value in that dtype.
-        top = abs(precision(all_frequencies[n_fft // 2]))
-        sampling_frequency = (
-            precision(2) * top
-            if n_fft % 2 == 0
-            else top * precision(n_fft) / precision(n_fft // 2)
-        )
-        metadata["sampling_frequency"] = float(sampling_frequency)
-        metadata["nyquist_frequency"] = float(sampling_frequency) / 2
+    elif connectivity._known_nyquist_frequency is not None:
+        metadata["sampling_frequency"] = 2 * connectivity._known_nyquist_frequency
     return _labeled_measures(
         connectivity,
         request,

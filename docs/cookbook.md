@@ -1257,7 +1257,10 @@ True
 ```
 
 The result cannot know whether one-sided coefficients were scaled this way, so
-its `interpretation` says that the power has the scale they were given.
+its `interpretation` says that the power has the scale they were given. Nor can
+it know whether their last bin is the Nyquist frequency, so integrating a band
+that ends on that bin raises an error: use the two-sided coefficients, or one of
+the other ways listed under `frequency_band_reduce`.
 
 ## Plug in your own transform
 
@@ -1439,7 +1442,7 @@ facts needed to interpret it. Settings use one JSON record:
 | `transform_parameters_json` | Remaining settings in `estimator` and `execution` records; optional settings use JSON `null`. |
 | `spectral_bandwidth`, `spectral_bandwidth_definition`, `spectral_bandwidth_units` | Qualified estimator bandwidth, when defined. |
 | `frequency_bin_spacing`, `frequency_bin_spacing_units` | Spacing of the uniform frequency grid as returned, after the wrapper's cropping and decimation. Omitted for irregular/singleton grids and outputs without a frequency axis. xarray selections such as `.isel`/`.sel` keep attrs unchanged, so recompute spacing from the `frequency` coordinate after selecting bins yourself. |
-| `nyquist_frequency` | Nyquist frequency of the computed grid when known: in Hz when the sampling rate is known, 0.5 cycles/sample for normalized external grids. Used to integrate the Nyquist bin after cropping. |
+| `nyquist_frequency` | Nyquist frequency of the computed grid when known: in Hz when the sampling rate is known, 0.5 cycles/sample for normalized external grids, and otherwise where the length of two-sided coefficients places it (their last non-negative bin for an even FFT length, half a bin above it for an odd one). Absent for one-sided coefficients in Hz, whose FFT length is not recorded: a band integral that depends on it is then refused (see the Notes of `frequency_band_reduce`). Used to integrate the Nyquist bin, also after cropping. |
 | `frequency_units` | `Hz` or `cycles/sample`, recorded for external Fourier inputs and for a transform of your own that leaves `frequencies` as `None`. |
 | `frequency_coordinate`, `time_coordinate` | External Fourier inputs: whether each coordinate was `provided` or filled in (`normalized` frequencies, window `index` time). A transform of your own that leaves `frequencies` or `time` as `None` records the filled-in value. |
 | `requested_frequency_lower`, `requested_frequency_upper` | The bounds given as `frequency_range` (or the deprecated `frequencies_of_interest`), in the frequency coordinate's units; an infinite bound of the deprecated keyword records nothing for that side. The interval record below is on every variable a `frequency_range` applied to: each frequency-resolved variable the wrappers cropped, and every variable of `delay`, `group_delay`, and `phase_slope_index`, which consume the interval and carry the record even without one (then every bin, with no requested bounds). Not on the Dataset itself. |
