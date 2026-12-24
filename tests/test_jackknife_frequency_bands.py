@@ -8,6 +8,7 @@ so its interval is too narrow (the Monte Carlo test below measures how much).
 
 import re
 import warnings
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -1517,6 +1518,56 @@ def test_circular_band_phase_interval_covers_the_expected_band_phase(monte_carlo
     # Measured 94.6-94.9% over seeds 20261128 and 1-3.
     allowance = 0.01
     assert abs(coverage - 0.95) <= limit + allowance, (coverage, limit)
+
+
+@pytest.mark.parametrize(("lag", "warns"), [(0.02, False), (0.06, True)])
+def test_a_band_whose_phase_turns_a_full_cycle_warns(lag, warns):
+    """A lag of 60 ms turns the coherence phase 1.3 cycles from 20 to 40 Hz.
+    The circular mean is then opposite to the phase at the band's center, with
+    a narrow interval, so the jackknife warns; a lag of 20 ms turns it less
+    than half a cycle, and the two agree."""
+    rng = np.random.default_rng(16)
+    frequencies = np.arange(1.0, 51.0)
+    shape = (1, 12, 5, 50, 2)
+    first, noise = rng.standard_normal((2, *shape)) @ [1, 1j]
+    second = np.exp(2j * np.pi * frequencies * lag) * first + 0.5 * noise
+    connectivity = Connectivity(
+        np.stack([first, second], axis=-1), frequencies=frequencies, is_one_sided=True
+    )
+    # Two band values, (0, 1) and (1, 0), of the narrow band's and the wide
+    # one's eight; the diagonal has no phase to spread.
+    expectation = (
+        pytest.warns(UserWarning, match=r"in 2 of 8 band values .* spread around")
+        if warns
+        else nullcontext()
+    )
+    with expectation:
+        result = connectivity.jackknife(
+            "coherence_phase",
+            leave_out="trial",
+            frequency_bands={"narrow": (28, 32), "wide": (20, 40)},
+        )
+    narrow, wide = result.estimate[0, :, 0, 1]
+    lower, upper = (bound[0, 1, 0, 1] for bound in result.confidence_interval)
+    assert (upper - lower) % (2 * np.pi) < 0.5
+    distance = np.abs(np.angle(np.exp(1j * (wide - narrow))))
+    assert distance > 3.0 if warns else distance < 0.1
+
+
+def test_unresolved_band_phases_give_only_the_whole_circle_warning():
+    """The phases of incoherent signals are spread around the circle too, but
+    the interval already says so."""
+    rng = np.random.default_rng(17)
+    connectivity = Connectivity(
+        rng.standard_normal((1, 4, 5, 50, 2, 2)) @ [1, 1j],
+        frequencies=np.arange(1.0, 51.0),
+        is_one_sided=True,
+    )
+    with pytest.warns(UserWarning, match="covers the whole circle") as record:
+        connectivity.jackknife(
+            "coherence_phase", leave_out="trial", frequency_bands={"wide": (1, 50)}
+        )
+    assert len(record) == 1
 
 
 def test_a_band_with_an_edge_invalid_bin_is_nan_in_every_replicate():

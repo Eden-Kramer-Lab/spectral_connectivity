@@ -411,6 +411,21 @@ class _BandReducer:
     reduction: str
     n_frequencies: int
 
+    def phase_concentration(
+        self, phases: NDArray[np.floating], axis: int
+    ) -> NDArray[np.floating]:
+        """Mean resultant length of each band's phases, in ``[0, 1]``.
+
+        1 where a band's phases are equal and near 0 where they are spread
+        around the circle. ``phases`` are in radians, on this reduction's grid
+        along ``axis``, which the bands replace.
+        """
+        phasors = np.exp(1j * phases)
+        return np.stack(
+            [np.abs(np.take(phasors, band.bins, axis=axis).mean(axis)) for band in self.bands],
+            axis=axis,
+        )
+
     @property
     def bins(self) -> NDArray[np.intp]:
         """The bins of the grid any band reads, sorted."""

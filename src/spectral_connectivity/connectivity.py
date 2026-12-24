@@ -222,6 +222,13 @@ _RANK_ONE_CANONICAL_CONSEQUENCE = (
 # jackknife interval is clamped at 0 on the way back.
 _NONNEGATIVE_MAGNITUDE_MEASURES = frozenset({"phase_locking_value", "imaginary_coherence"})
 
+# The mean resultant length of a band's phases below which jackknife warns that
+# their circular mean does not describe them. A phase linear in frequency that
+# turns c cycles across the band has abs(sinc(c)): 0.64 at half a cycle and at
+# most 0.22 from one cycle up, where the mean can be opposite to the phase at
+# the band's center.
+_MIN_BAND_PHASE_CONCENTRATION = 0.3
+
 EXPECTATION_AXES = {
     "time": (0,),
     "trials": (1,),
@@ -4108,6 +4115,7 @@ class Connectivity:
             ),
         )
         reduce_to_bands: Callable[[NDArray[np.floating]], NDArray[np.floating]] = _identity
+        phase_concentration = None
         if band_reducer is not None:
             frequency_axis = self._frequency_axis(method, full_estimate.ndim)
             if (
@@ -4123,6 +4131,10 @@ class Connectivity:
                 )
                 raise ValueError(msg)
             reduce_to_bands = functools.partial(band_reducer, axis=frequency_axis)
+            if band_reducer.reduction == "circular_mean":
+                phase_concentration = band_reducer.phase_concentration(
+                    full_estimate, axis=frequency_axis
+                )
         full_estimate = reduce_to_bands(full_estimate)
 
         replicates: list[NDArray[np.floating]] = []
@@ -4216,6 +4228,28 @@ class Connectivity:
             )
         if interval_center == "bias_corrected":
             result = self._interval_within_range(result, method)
+        if phase_concentration is not None:
+            lower, upper = result.confidence_interval
+            # Phases reported as unresolved (the whole circle) have had their warning.
+            n_spread = int(
+                np.count_nonzero(
+                    (phase_concentration < _MIN_BAND_PHASE_CONCENTRATION)
+                    & (upper - lower < 2 * np.pi)
+                )
+            )
+            if n_spread:
+                msg = (
+                    f"jackknife: in {n_spread} of {full_estimate.size} band values of "
+                    f"{method} the phases of the band's bins are spread around the "
+                    "circle (mean resultant length below "
+                    f"{_MIN_BAND_PHASE_CONCENTRATION}), so their circular mean does not "
+                    "describe them, however narrow its interval. A time lag turns the "
+                    "phase with frequency: where it turns more than a full cycle across "
+                    "the band, the band's mean phase can be opposite to the phase at its "
+                    "center. Use narrower bands, or measure the lag instead "
+                    "(phase_slope_index, delay)."
+                )
+                warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
         # A replicate that does not count in a bin is the estimate there, so one
         # that is NaN counts. Bins with too few units have had their warning.
         n_undefined = int(
