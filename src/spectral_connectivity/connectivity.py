@@ -3560,8 +3560,8 @@ class Connectivity:
                 )
             else:
                 msg += (
-                    ", in jackknife without frequency_bands; leave_out='trial' (at "
-                    "least 3 trials) is the safer choice."
+                    ", in jackknife without frequency_bands, and leave out trials "
+                    "(leave_out='trial') if there are at least 3."
                 )
             raise ValueError(msg)
         if (
@@ -3993,8 +3993,9 @@ class Connectivity:
         if transformation != "auto":
             _validate_jackknife_transformation(transformation)
         _validate_interval_center(interval_center)
-        # That module imports this one, so its helper is imported here.
+        # These modules import this one, so their helpers are imported here.
         from spectral_connectivity._frequency_bands import _validate_frequency_reduction
+        from spectral_connectivity._measure_registry import _reduces_frequency
 
         _validate_frequency_reduction(frequency_reduction)
         if frequency_reduction == "integral" and frequency_bands is None:
@@ -4042,6 +4043,22 @@ class Connectivity:
             raise ValueError(
                 self._leave_out_message(problem, units, leave_out, band_statistic)
             )
+        n_trials = self._fourier_coefficients.shape[1]
+        if (
+            units.kind == "taper"
+            and self.expectation_type == "trials_tapers"
+            and n_trials >= _MIN_JACKKNIFE_REPLICATES
+            and _reduces_frequency(method)
+        ):
+            msg = (
+                f"jackknife(leave_out='observation') of {method} would leave out one "
+                f"taper at a time, but {method} combines the frequencies of its range, "
+                "where one taper's Fourier coefficients are correlated with the other "
+                "tapers', so the interval can be too narrow (see the Notes of "
+                "Connectivity.jackknife). Pass leave_out='trial' to leave out one whole "
+                f"trial at a time; these data have {n_trials}."
+            )
+            raise ValueError(msg)
         coefficients = self._fourier_coefficients
         observation_axis, n_observations = units.axis, units.n_units
         observation_weights = self._observation_weights

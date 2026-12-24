@@ -1893,37 +1893,72 @@ def test_different_tapers_are_correlated_a_few_bins_apart(time_halfbandwidth_pro
         assert 0.2 <= np.median(correlation) <= 0.4, (offset, np.median(correlation))
 
 
-def test_phase_slope_index_intervals_cover_with_either_unit():
+@pytest.mark.parametrize(
+    ("frequency_range", "lag"),
+    [((0.08, 0.13), 2), ((0.01, 0.1), 10)],
+    ids=["narrow", "wide"],
+)
+def test_phase_slope_index_intervals_cover_leaving_out_trials(frequency_range, lag):
     """``phase_slope_index`` combines the bins of its ``frequency_range``
-    inside its own fit, and its leave-one-taper-out interval is not too narrow
-    the way a band mean's is: with 5 trials of 128 samples (NW = 3), both
-    leave_out settings cover the PSI of the expected spectrum about 95% of
-    1000 datasets (measured, seeds 1-3: 95.3-96.4% leaving out tapers,
-    93.6-94.9% leaving out trials)."""
-    coefficients = np.array([[[1.5, 0.0], [0.4, 0.5]], [[-0.9, 0.0], [0.0, 0.0]]])
-    n_time, n_trials, n_datasets = 128, 5, 1000
-    multitaper = Multitaper(
-        _datasets_as_windows(
-            n_time, n_trials, n_datasets, 1, coefficients, n_burnin_samples=300
-        ),
-        sampling_frequency=1.0,
-        n_time_samples_per_window=n_time,
-        time_halfbandwidth_product=3,
+    inside its own fit. Leaving out trials, its 95% interval covers the value
+    of the expected spectrum in about 95% of 1000 datasets of 5 trials of 256
+    samples (NW = 3), over a narrow range and a wide one, for white signals of
+    magnitude-squared coherence 0.25 one of which lags the other."""
+    n_time, n_trials, n_datasets = 256, 5, 1000
+    rng = np.random.default_rng(20261224)
+    source = rng.standard_normal((n_time + lag, n_datasets * n_trials))
+    noise = np.sqrt(3) * rng.standard_normal((n_time, n_datasets * n_trials))
+    signals = np.stack([source[lag:], source[:-lag] + noise], axis=-1)
+    windows = (
+        signals.reshape(n_time, n_datasets, n_trials, 2)
+        .transpose(1, 0, 2, 3)
+        .reshape(n_datasets * n_time, n_trials, 2)
     )
-    connectivity = Connectivity.from_transform(multitaper)
-    kwargs = {"frequency_range": (0.08, 0.13)}
-    target = Connectivity(
-        _fourier_coefficients_with_cross_spectrum(
-            _expected_multitaper_cross_spectrum(multitaper, coefficients, np.eye(2)),
-            conjugate_symmetric=True,
+    connectivity = Connectivity.from_transform(
+        Multitaper(
+            windows,
+            sampling_frequency=1.0,
+            n_time_samples_per_window=n_time,
+            time_halfbandwidth_product=3,
         )
-    ).phase_slope_index(**kwargs)[0, 0, 1]
-    for leave_out in ("observation", "trial"):
-        result = connectivity.jackknife("phase_slope_index", leave_out=leave_out, **kwargs)
-        coverage, limit = _coverage(
-            (bound[:, 0, 1] for bound in result.confidence_interval), target
-        )
-        assert abs(coverage - 0.95) <= limit + 0.01, (leave_out, coverage)
+    )
+    result = connectivity.jackknife(
+        "phase_slope_index", leave_out="trial", frequency_range=frequency_range
+    )
+    # The bias of the index is far below its spread, so the mean estimate
+    # stands for its expected value.
+    target = result.estimate[:, 0, 1].mean()
+    assert target > 0
+    coverage, limit = _coverage(
+        (bound[:, 0, 1] for bound in result.confidence_interval), target
+    )
+    # Slightly conservative: measured 94-98% over eleven designs.
+    assert -limit <= coverage - 0.95 <= limit + 0.02, coverage
+
+
+def test_phase_slope_index_refuses_leaving_out_tapers_when_trials_can_be(
+    time_series, monkeypatch
+):
+    """Tapers of one window are correlated across the frequencies the index
+    combines, so its interval can be too narrow (82-86% coverage of wide
+    ranges in simulation): with 3 or more trials, leaving out one taper at a
+    time is refused before anything is computed. It is allowed where there is
+    no trial to leave out instead, and for Welch segments."""
+    kwargs = {"leave_out": "observation", "frequency_range": (4, 30)}
+    for few_trials in (
+        _connectivity(time_series[:, :2])[1],
+        _connectivity(time_series, expectation_type="tapers")[1],
+    ):
+        assert few_trials.jackknife("phase_slope_index", **kwargs).leave_out_unit == "taper"
+    welch = Connectivity.from_transform(
+        Welch(time_series, sampling_frequency=_SAMPLING_FREQUENCY, segment_duration=0.5)
+    )
+    assert welch.jackknife("phase_slope_index", **kwargs).leave_out_unit == "segment"
+
+    _, connectivity = _connectivity(time_series)
+    _refuse_computing(monkeypatch, "phase_slope_index")
+    with pytest.raises(ValueError, match=r"Pass leave_out='trial'.*these data have 5"):
+        connectivity.jackknife("phase_slope_index", **kwargs)
 
 
 # --- The band estimate is the labeled band value -----------------------------
