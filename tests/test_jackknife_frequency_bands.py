@@ -26,7 +26,10 @@ from spectral_connectivity import (
     list_measures,
     multitaper_connectivity,
 )
-from spectral_connectivity._frequency_bands import _may_be_fft_bins
+from spectral_connectivity._frequency_bands import (
+    _band_integration_weights,
+    _may_be_fft_bins,
+)
 from spectral_connectivity.connectivity import _select_measure_frequencies
 from spectral_connectivity.simulate import simulate_lagged_broadband, simulate_MVAR
 from spectral_connectivity.statistics import JackknifeResult, jackknife_confidence_interval
@@ -2736,6 +2739,28 @@ def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_serie
         ValueError, match=r"band 'top': .*one-sided coefficients record no Nyquist"
     ):
         direct.jackknife("power", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("nyquist_frequency", "last_cell_end"),
+    [(4.5, 4.5), (4.0, 4.0), (10.0, 5.0)],
+    ids=["odd length", "even length", "cropped"],
+)
+def test_the_last_cell_ends_at_the_nyquist_frequency(nyquist_frequency, last_cell_end):
+    """With the bin before the last one removed (3 Hz, as for line noise), half
+    the last spacing would take the last cell past the Nyquist frequency.
+
+    The bins are 0, 1, 2 and 4 Hz. The cells of the first three end at 3 Hz,
+    and that of 0 Hz counts twice, as does a Nyquist bin's.
+
+    Regression: for an odd length (Nyquist 4.5 Hz) a flat density of 1
+    integrated to 5.5 instead of 5.
+    """
+    weights = _band_integration_weights(
+        np.array([0.0, 1.0, 2.0, 4.0]), 0.0, 6.0, nyquist_frequency
+    )
+    last = (last_cell_end - 3) * (2 if nyquist_frequency == 4.0 else 1)
+    np.testing.assert_allclose(weights, [1.0, 1.0, 1.5, last], rtol=1e-12)
 
 
 def test_band_means_of_one_sided_coefficients_reach_the_last_bin():

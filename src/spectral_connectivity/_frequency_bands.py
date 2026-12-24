@@ -55,7 +55,8 @@ def _band_integration_weights(
     ``sum(density) * spacing`` (Parseval). Only a bin at ``nyquist_frequency``
     is folded at the top: an odd-length FFT has no Nyquist bin, and after
     cropping the last bin is an ordinary interior bin whose density is already
-    doubled. The last bin is at ``nyquist_frequency`` by the rule that places a
+    doubled. Its cell ends at ``nyquist_frequency`` at the latest, which half
+    the last spacing can pass where the bin before it was removed. The last bin is at ``nyquist_frequency`` by the rule that places a
     bin on a band's bound (:func:`_frequency_interval_mask`), so a coordinate
     stored as float32 still has its Nyquist bin.
 
@@ -85,6 +86,8 @@ def _band_integration_weights(
     ):
         upper[-1] = frequencies[-1]
         scale[-1] = 2.0
+    elif nyquist_frequency is not None and nyquist_frequency > frequencies[-1]:
+        upper[-1] = min(upper[-1], nyquist_frequency)
     if kept is not None:
         in_range, (range_low, range_high) = kept
         selected = np.flatnonzero(in_range)
