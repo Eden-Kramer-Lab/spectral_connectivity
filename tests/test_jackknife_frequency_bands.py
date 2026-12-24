@@ -2763,6 +2763,32 @@ def test_an_fft_with_bins_removed_still_has_an_unknown_last_cell():
     )
 
 
+@pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
+def test_all_of_a_last_cell_beside_a_removed_bin_still_needs_the_fft_length(n_samples):
+    """With the bin before the last one removed, the last cell is wider below
+    the last bin than the Nyquist frequency can be above it. All of the cell
+    then holds 2 bins' power for an even length (it is folded) and 1.5 for an
+    odd one, so the band is refused, and the message offers no band that takes
+    all of it.
+
+    Regression: only cutting the cell was refused, and the band was integrated
+    as if the cell reached a whole bin above the last one.
+    """
+    _, one_sided = _real_signal_coefficients(n_samples)
+    frequencies = to_host(one_sided.frequencies)
+    kept = np.arange(len(frequencies)) != len(frequencies) - 2
+    connectivity = Connectivity(
+        to_host(one_sided.fourier_coefficients)[..., kept, :],
+        frequencies=frequencies[kept],
+        is_one_sided=True,
+    )
+    last = float(frequencies[-1])
+    with pytest.raises(ValueError, match="band 'top'") as error:
+        _one_sided_band_power(connectivity, (0, last + 9))
+    assert f"{last!r} for an even FFT length and {last + 0.5!r} for an odd" in str(error.value)
+    assert "or all of it" not in str(error.value)
+
+
 @pytest.mark.parametrize(
     ("frequencies", "expected"),
     [

@@ -3647,6 +3647,7 @@ class Connectivity:
             _refuse_bands_in_the_last_cell(
                 self.frequencies,
                 dict(zip(frequency_bands, reducer.bounds, strict=True)),
+                computed_frequencies=self.frequencies,
                 source="one-sided coefficients record",
                 remedy="Pass the two-sided coefficients (np.fft.fft, with "
                 "frequencies from np.fft.fftfreq)",
@@ -3781,7 +3782,8 @@ class Connectivity:
             part of the last bin's cell (half a bin either side of it) is
             therefore refused: end the band at or below the midpoint of the
             last two bins, or half a bin or more above the last one, or pass
-            two-sided coefficients. (Bins that cannot be an FFT's, such as a
+            two-sided coefficients. (Where the bin before the last one was
+            removed, a band that takes all of the cell is refused too. Bins that cannot be an FFT's, such as a
             wavelet transform's log-spaced frequencies, are integrated.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,

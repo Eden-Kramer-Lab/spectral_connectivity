@@ -3645,6 +3645,48 @@ def test_decimated_band_integral_keeps_the_part_of_the_range_between_kept_bins()
     )
 
 
+@pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
+def test_decimated_band_integral_ends_at_the_nyquist_frequency(n_samples):
+    """Every second bin of a 1 Hz grid: 0, 2, 4 Hz. The last cell starts at 3
+    Hz and ends at the Nyquist frequency, 4.5 or 5 Hz, not a whole bin above
+    the last one whatever that is. One-sided coefficients of no known rate do
+    not say which, so the band is refused where that changes the last cell.
+
+    Regression: the cell of the odd length reached 5 Hz."""
+    rng = np.random.default_rng(55)
+    coefficients = np.fft.fft(rng.standard_normal((6, n_samples, 1)), axis=1)
+    frequencies = np.fft.fftfreq(n_samples, 1 / n_samples)
+    settings = {
+        "method": "power",
+        "frequency_decimation": 2,
+        "frequency_bands": {"all": (0.0, 9.0)},
+        "frequency_reduction": "integral",
+    }
+    density = fourier_connectivity(coefficients, frequencies=frequencies, method="power")
+    np.testing.assert_allclose(
+        fourier_connectivity(coefficients, frequencies=frequencies, **settings).values.ravel(),
+        # 0 Hz counts its half cell twice.
+        density.sel(frequency=[0, 2, 4]).values.ravel() @ [2, 2, n_samples / 2 - 3],
+        rtol=1e-12,
+    )
+    n_kept = n_samples // 2 + 1
+    one_sided = {"frequencies": np.arange(float(n_kept)), "is_one_sided": True}
+    if n_samples % 2:
+        # Nyquist is at 4 Hz or 4.5.
+        with pytest.raises(ValueError, match="band 'all'"):
+            fourier_connectivity(coefficients[:, :n_kept], **one_sided, **settings)
+    else:
+        # At 5 Hz or 5.5, above the last cell either way.
+        density = fourier_connectivity(coefficients[:, :n_kept], method="power", **one_sided)
+        np.testing.assert_allclose(
+            fourier_connectivity(
+                coefficients[:, :n_kept], **one_sided, **settings
+            ).values.ravel(),
+            density.sel(frequency=[0, 2, 4]).values.ravel() @ [2, 2, 2],
+            rtol=1e-12,
+        )
+
+
 def test_integral_with_frequency_range_still_refuses_other_measures():
     """Leaving power uncropped for the integral must not change which requests
     are refused, or how."""

@@ -423,7 +423,8 @@ def frequency_band_reduce(
 
     - choose a band that takes none of that cell (ends at or below the midpoint
       of the last two bins) or all of it (ends half a bin or more above the
-      last bin);
+      last bin). Where the bin before the last one was removed or decimated,
+      only a band that takes none of it is integrated;
     - compute the result from the two-sided coefficients;
     - record the Nyquist frequency on the unreduced result, with
       ``result.assign_attrs(nyquist_frequency=...)``: the last bin of the

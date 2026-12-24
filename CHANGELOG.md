@@ -1024,8 +1024,9 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 
 - *Unreleased:* band integrals end the last bin's cell at the Nyquist
   frequency, where that is known. Where the bin before the last one had been
-  removed, the cell reached past it: a flat density of 1 on bins 0, 1, 2 and 4 Hz with a Nyquist
-  frequency of 4.5 Hz integrated to 5.5 instead of 5.
+  removed (or dropped by `frequency_decimation`), the cell reached past it: a flat density of 1 on bins 0, 1, 2 and 4 Hz with a Nyquist
+  frequency of 4.5 Hz integrated to 5.5 instead of 5. Where it is not known, a
+  band that takes any of such a cell is refused.
 - *Unreleased:* the jackknife's whole-circle and saturated-coherence
   (Fisher boundary) warnings point at the caller's line, not at the package's
   internals. They did from `jackknife_confidence_interval`, but from
