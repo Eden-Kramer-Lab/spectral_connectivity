@@ -123,7 +123,9 @@ class JackknifeResult:
         a statistic that combines bins, such as a difference between two time
         windows, pass the elementwise OR of those bins' entries of
         ``replicate_is_valid``; counting every replicate instead makes the
-        interval too narrow.
+        interval too narrow. Each bin combined needs at least 3 replicates of
+        its own, which the OR does not check. See the Notes of
+        :func:`jackknife_confidence_interval` for the statistics this suits.
 
         ``estimate`` and ``replicates`` themselves, passed back with the
         result's ``replicate_is_valid``, ``transformation``,
@@ -428,15 +430,15 @@ def _hyperbolic_tangent_squared(value: NDArray[np.floating]) -> NDArray[np.float
 def _warn_fisher_boundary(at_boundary: NDArray[np.bool_]) -> None:
     """Warn that saturated estimates have a Fisher standard error of 0.
 
-    At a magnitude of 1 the delta-method derivative is exactly zero, so the
+    At ``|coherence| == 1`` the delta-method derivative is exactly zero, so the
     back-transformed standard error is reported as ``0`` and the interval
     degenerates, implying perfect certainty rather than a boundary. Surface it
     so the zero is not mistaken for a genuinely tight estimate.
     """
     if bool(np.any(at_boundary)):
         warnings.warn(
-            f"Fisher jackknife: {int(np.count_nonzero(at_boundary))} value(s) are "
-            "saturated (magnitude 1 to machine precision), where "
+            f"Fisher jackknife: {int(np.count_nonzero(at_boundary))} value(s) sit "
+            "at saturated coherence (|coherence| == 1 to machine precision), where "
             "the transform's derivative vanishes, so the delta-method standard "
             "error is exactly 0 and the interval degenerates there. This reflects "
             "a boundary, not perfect certainty; interpret those values with care.",
@@ -529,8 +531,7 @@ def jackknife_confidence_interval(
         when there are few replicates (about 0.88 instead of 0.95 at five).
     transformation : {"identity", "log", "fisher", "fisher_squared", "circular"}
         Scale on which the interval is formed. Log is appropriate for positive
-        spectra, Fisher's ``atanh`` for magnitude coherence and other values in
-        ``[-1, 1]``,
+        spectra, Fisher's ``atanh`` for magnitude coherence in ``[-1, 1]``,
         ``fisher_squared`` (``atanh(sqrt(.))``) for magnitude-squared coherence
         in ``[0, 1]``, and circular for angles in radians.
     interval_center : {"estimate", "bias_corrected"}, default="estimate"
@@ -538,8 +539,9 @@ def jackknife_confidence_interval(
         estimate, or on the jackknife's bias-corrected estimate,
         ``n * g(estimate) - (n - 1) * mean(g(replicates))`` (the
         ``bias_corrected`` field, with ``g`` the transformation). The half-width
-        is the same. It is for band statistics of biased measures, not for
-        per-frequency intervals or band maxima: see :meth:`Connectivity.jackknife`.
+        is the same. It is for band means of biased measures such as
+        coherence, not for per-frequency intervals: see
+        :meth:`Connectivity.jackknife`.
         No measure is known here, so the bounds are not clipped into a value
         range: a bias-corrected interval of a nonnegative measure can lie
         below 0 (``Connectivity.jackknife`` clips it), except that ``"log"``
@@ -582,6 +584,22 @@ def jackknife_confidence_interval(
     depends on most, so an interval of the others would be too narrow. Other
     non-finite replicates are values too: an infinite one makes its element's
     interval infinite or NaN.
+
+    The jackknife needs a statistic that changes smoothly with the data: a
+    mean, difference, ratio or slope. For a maximum, a median of few values, or
+    the frequency of a peak, leaving out one observation often changes nothing
+    or jumps to another bin, and the interval can be far too narrow or have
+    zero width at a wrong value, without a warning.
+
+    A statistic that combines bins with different observations (two time
+    windows of which artifacts drop different trials, say) needs at least 3
+    replicates counting in each of the bins, which is not checked: windows of
+    2 or 3 trials beside one of many covered 88-90% in simulation. To compare
+    two groups of different observations, jackknife the transformed values of
+    each group (``transformation="identity"``) and combine their standard
+    errors, ``sqrt(se_a**2 + se_b**2)``, with a Student t critical value on the Welch-Satterthwaite
+    degrees of freedom, ``(se_a**2 + se_b**2)**2 / (se_a**4 / (n_a - 1) +
+    se_b**4 / (n_b - 1))``.
 
     For ``"circular"`` the replicates are unwrapped onto the branch nearest the
     estimate, the interval is formed on that linear scale, and the bounds are

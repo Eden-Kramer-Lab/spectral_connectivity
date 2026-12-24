@@ -8,6 +8,7 @@ so its interval is too narrow (the Monte Carlo test below measures how much).
 
 import re
 import warnings
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -25,7 +26,10 @@ from spectral_connectivity import (
     list_measures,
     multitaper_connectivity,
 )
-from spectral_connectivity._frequency_bands import _may_be_fft_bins
+from spectral_connectivity._frequency_bands import (
+    _band_integration_weights,
+    _may_be_fft_bins,
+)
 from spectral_connectivity.connectivity import _select_measure_frequencies
 from spectral_connectivity.simulate import simulate_lagged_broadband, simulate_MVAR
 from spectral_connectivity.statistics import JackknifeResult, jackknife_confidence_interval
@@ -1519,6 +1523,56 @@ def test_circular_band_phase_interval_covers_the_expected_band_phase(monte_carlo
     assert abs(coverage - 0.95) <= limit + allowance, (coverage, limit)
 
 
+@pytest.mark.parametrize(("lag", "warns"), [(0.02, False), (0.06, True)])
+def test_a_band_whose_phase_turns_a_full_cycle_warns(lag, warns):
+    """A lag of 60 ms turns the coherence phase 1.3 cycles from 20 to 40 Hz.
+    The circular mean is then opposite to the phase at the band's center, with
+    a narrow interval, so the jackknife warns; a lag of 20 ms turns it less
+    than half a cycle, and the two agree."""
+    rng = np.random.default_rng(16)
+    frequencies = np.arange(1.0, 51.0)
+    shape = (1, 12, 5, 50, 2)
+    first, noise = rng.standard_normal((2, *shape)) @ [1, 1j]
+    second = np.exp(2j * np.pi * frequencies * lag) * first + 0.5 * noise
+    connectivity = Connectivity(
+        np.stack([first, second], axis=-1), frequencies=frequencies, is_one_sided=True
+    )
+    # Two band values, (0, 1) and (1, 0), of the narrow band's and the wide
+    # one's eight; the diagonal has no phase to spread.
+    expectation = (
+        pytest.warns(UserWarning, match=r"in 2 of 8 band values .* spread around")
+        if warns
+        else nullcontext()
+    )
+    with expectation:
+        result = connectivity.jackknife(
+            "coherence_phase",
+            leave_out="trial",
+            frequency_bands={"narrow": (28, 32), "wide": (20, 40)},
+        )
+    narrow, wide = result.estimate[0, :, 0, 1]
+    lower, upper = (bound[0, 1, 0, 1] for bound in result.confidence_interval)
+    assert (upper - lower) % (2 * np.pi) < 0.5
+    distance = np.abs(np.angle(np.exp(1j * (wide - narrow))))
+    assert distance > 3.0 if warns else distance < 0.1
+
+
+def test_unresolved_band_phases_give_only_the_whole_circle_warning():
+    """The phases of incoherent signals are spread around the circle too, but
+    the interval already says so."""
+    rng = np.random.default_rng(17)
+    connectivity = Connectivity(
+        rng.standard_normal((1, 4, 5, 50, 2, 2)) @ [1, 1j],
+        frequencies=np.arange(1.0, 51.0),
+        is_one_sided=True,
+    )
+    with pytest.warns(UserWarning, match="covers the whole circle") as record:
+        connectivity.jackknife(
+            "coherence_phase", leave_out="trial", frequency_bands={"wide": (1, 50)}
+        )
+    assert len(record) == 1
+
+
 def test_a_band_with_an_edge_invalid_bin_is_nan_in_every_replicate():
     """``MorletWavelet(edge_mode="nan")`` leaves the low frequencies of the
     first and last time bins without support: a band containing any such bin
@@ -1867,6 +1921,77 @@ def test_trial_band_mean_coherence_under_covers_at_weak_coherence():
 # --- Figures the Notes cite --------------------------------------------------
 
 
+def _white_pair(rng, shape, coherence):
+    """Complex-Gaussian coefficients ``(*shape, 2)`` of unit power, independent
+    over ``shape``, of the given magnitude-squared coherence."""
+    first, independent = rng.standard_normal((2, *shape, 2)) @ [1, 1j] / np.sqrt(2)
+    second = np.sqrt(coherence) * first + np.sqrt(1 - coherence) * independent
+    return np.stack([first, second], axis=-1)
+
+
+def test_band_mean_coherence_covers_less_the_more_bins_unless_bias_corrected():
+    """Averaging a band shrinks the spread of a coherence estimate but not its
+    bias, so at a magnitude-squared coherence of 0.07 and 5 trials of 5 tapers
+    the default 95% interval of a band mean misses more often the more
+    independent bins the band has, and the bias-corrected one does not. 2000
+    datasets on the time axis."""
+    n_bins, coherence = 60, 0.07
+    connectivity = Connectivity(
+        _white_pair(np.random.default_rng(18), (2000, 5, 5, n_bins), coherence),
+        frequencies=np.arange(1.0, n_bins + 1),
+        is_one_sided=True,
+    )
+    coverage = {}
+    for center in ("estimate", "bias_corrected"):
+        result = connectivity.jackknife(
+            "magnitude_squared_coherence",
+            leave_out="trial",
+            frequency_bands={"few": (1, 6), "many": (1, n_bins)},
+            interval_center=center,
+        )
+        for band, name in enumerate(result.frequency_bands):
+            coverage[name, center] = _coverage(
+                (bound[:, band, 0, 1] for bound in result.confidence_interval), coherence
+            )
+    few, few_limit = coverage["few", "estimate"]
+    many, many_limit = coverage["many", "estimate"]
+    assert few - many > 3 * (few_limit + many_limit), coverage
+    assert many < 0.6, coverage
+    # The jackknife removes most of the bias, not all of it.
+    allowance = 0.03
+    for name in ("few", "many"):
+        corrected, limit = coverage[name, "bias_corrected"]
+        assert abs(corrected - 0.95) <= limit + allowance, coverage
+
+
+def test_power_intervals_are_too_narrow_when_trials_differ_strongly_in_amplitude():
+    """With trial amplitudes drawn from a lognormal distribution (a standard
+    deviation of 1 in the log amplitude), 95% intervals for band power leaving
+    out trials cover 73-82%, no better with 20 trials than with 5 or with the
+    bias-corrected center, and nearly every miss lies below the value."""
+    rng = np.random.default_rng(19)
+    for n_trials in (5, 20):
+        shape = (2000, n_trials, 5, 8)
+        # The mean square of these amplitudes, and so the expected power, is 1.
+        amplitude = np.exp(rng.normal(-1.0, 1.0, (2000, n_trials, 1, 1, 1)))
+        connectivity = Connectivity(
+            amplitude * _white_pair(rng, shape, 0.0),
+            frequencies=np.arange(1.0, 9.0),
+            is_one_sided=True,
+        )
+        for center in ("estimate", "bias_corrected"):
+            result = connectivity.jackknife(
+                "power",
+                leave_out="trial",
+                frequency_bands={"band": (1, 8)},
+                interval_center=center,
+            )
+            lower, upper = (bound[:, 0, 0] for bound in result.confidence_interval)
+            coverage, limit = _coverage((lower, upper), 1.0)
+            assert 0.7 - limit <= coverage <= 0.82 + limit, (n_trials, center, coverage)
+            assert np.mean(upper < 1.0) > 10 * np.mean(lower > 1.0)
+
+
 @pytest.mark.parametrize("time_halfbandwidth_product", [3, 4])
 def test_different_tapers_are_correlated_a_few_bins_apart(time_halfbandwidth_product):
     """For white noise the correlation of tapers j and k's coefficients at
@@ -1893,37 +2018,72 @@ def test_different_tapers_are_correlated_a_few_bins_apart(time_halfbandwidth_pro
         assert 0.2 <= np.median(correlation) <= 0.4, (offset, np.median(correlation))
 
 
-def test_phase_slope_index_intervals_cover_with_either_unit():
+@pytest.mark.parametrize(
+    ("frequency_range", "lag"),
+    [((0.08, 0.13), 2), ((0.01, 0.1), 10)],
+    ids=["narrow", "wide"],
+)
+def test_phase_slope_index_intervals_cover_leaving_out_trials(frequency_range, lag):
     """``phase_slope_index`` combines the bins of its ``frequency_range``
-    inside its own fit, and its leave-one-taper-out interval is not too narrow
-    the way a band mean's is: with 5 trials of 128 samples (NW = 3), both
-    leave_out settings cover the PSI of the expected spectrum about 95% of
-    1000 datasets (measured, seeds 1-3: 95.3-96.4% leaving out tapers,
-    93.6-94.9% leaving out trials)."""
-    coefficients = np.array([[[1.5, 0.0], [0.4, 0.5]], [[-0.9, 0.0], [0.0, 0.0]]])
-    n_time, n_trials, n_datasets = 128, 5, 1000
-    multitaper = Multitaper(
-        _datasets_as_windows(
-            n_time, n_trials, n_datasets, 1, coefficients, n_burnin_samples=300
-        ),
-        sampling_frequency=1.0,
-        n_time_samples_per_window=n_time,
-        time_halfbandwidth_product=3,
+    inside its own fit. Leaving out trials, its 95% interval covers the value
+    of the expected spectrum in about 95% of 1000 datasets of 5 trials of 256
+    samples (NW = 3), over a narrow range and a wide one, for white signals of
+    magnitude-squared coherence 0.25 one of which lags the other."""
+    n_time, n_trials, n_datasets = 256, 5, 1000
+    rng = np.random.default_rng(20261224)
+    source = rng.standard_normal((n_time + lag, n_datasets * n_trials))
+    noise = np.sqrt(3) * rng.standard_normal((n_time, n_datasets * n_trials))
+    signals = np.stack([source[lag:], source[:-lag] + noise], axis=-1)
+    windows = (
+        signals.reshape(n_time, n_datasets, n_trials, 2)
+        .transpose(1, 0, 2, 3)
+        .reshape(n_datasets * n_time, n_trials, 2)
     )
-    connectivity = Connectivity.from_transform(multitaper)
-    kwargs = {"frequency_range": (0.08, 0.13)}
-    target = Connectivity(
-        _fourier_coefficients_with_cross_spectrum(
-            _expected_multitaper_cross_spectrum(multitaper, coefficients, np.eye(2)),
-            conjugate_symmetric=True,
+    connectivity = Connectivity.from_transform(
+        Multitaper(
+            windows,
+            sampling_frequency=1.0,
+            n_time_samples_per_window=n_time,
+            time_halfbandwidth_product=3,
         )
-    ).phase_slope_index(**kwargs)[0, 0, 1]
-    for leave_out in ("observation", "trial"):
-        result = connectivity.jackknife("phase_slope_index", leave_out=leave_out, **kwargs)
-        coverage, limit = _coverage(
-            (bound[:, 0, 1] for bound in result.confidence_interval), target
-        )
-        assert abs(coverage - 0.95) <= limit + 0.01, (leave_out, coverage)
+    )
+    result = connectivity.jackknife(
+        "phase_slope_index", leave_out="trial", frequency_range=frequency_range
+    )
+    # The bias of the index is far below its spread, so the mean estimate
+    # stands for its expected value.
+    target = result.estimate[:, 0, 1].mean()
+    assert target > 0
+    coverage, limit = _coverage(
+        (bound[:, 0, 1] for bound in result.confidence_interval), target
+    )
+    # Slightly conservative: measured 94-98% over eleven designs.
+    assert -limit <= coverage - 0.95 <= limit + 0.02, coverage
+
+
+def test_phase_slope_index_refuses_leaving_out_tapers_when_trials_can_be(
+    time_series, monkeypatch
+):
+    """Tapers of one window are correlated across the frequencies the index
+    combines, so its interval can be too narrow (82-86% coverage of wide
+    ranges in simulation): with 3 or more trials, leaving out one taper at a
+    time is refused before anything is computed. It is allowed where there is
+    no trial to leave out instead, and for Welch segments."""
+    kwargs = {"leave_out": "observation", "frequency_range": (4, 30)}
+    for few_trials in (
+        _connectivity(time_series[:, :2])[1],
+        _connectivity(time_series, expectation_type="tapers")[1],
+    ):
+        assert few_trials.jackknife("phase_slope_index", **kwargs).leave_out_unit == "taper"
+    welch = Connectivity.from_transform(
+        Welch(time_series, sampling_frequency=_SAMPLING_FREQUENCY, segment_duration=0.5)
+    )
+    assert welch.jackknife("phase_slope_index", **kwargs).leave_out_unit == "segment"
+
+    _, connectivity = _connectivity(time_series)
+    _refuse_computing(monkeypatch, "phase_slope_index")
+    with pytest.raises(ValueError, match=r"Pass leave_out='trial'.*these data have 5"):
+        connectivity.jackknife("phase_slope_index", **kwargs)
 
 
 # --- The band estimate is the labeled band value -----------------------------
@@ -2674,6 +2834,28 @@ def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_serie
         ValueError, match=r"band 'top': .*one-sided coefficients record no Nyquist"
     ):
         direct.jackknife("power", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("nyquist_frequency", "last_cell_end"),
+    [(4.5, 4.5), (4.0, 4.0), (10.0, 5.0)],
+    ids=["odd length", "even length", "cropped"],
+)
+def test_the_last_cell_ends_at_the_nyquist_frequency(nyquist_frequency, last_cell_end):
+    """With the bin before the last one removed (3 Hz, as for line noise), half
+    the last spacing would take the last cell past the Nyquist frequency.
+
+    The bins are 0, 1, 2 and 4 Hz. The cells of the first three end at 3 Hz,
+    and that of 0 Hz counts twice, as does a Nyquist bin's.
+
+    Regression: for an odd length (Nyquist 4.5 Hz) a flat density of 1
+    integrated to 5.5 instead of 5.
+    """
+    weights = _band_integration_weights(
+        np.array([0.0, 1.0, 2.0, 4.0]), 0.0, 6.0, nyquist_frequency
+    )
+    last = (last_cell_end - 3) * (2 if nyquist_frequency == 4.0 else 1)
+    np.testing.assert_allclose(weights, [1.0, 1.0, 1.5, last], rtol=1e-12)
 
 
 def test_band_means_of_one_sided_coefficients_reach_the_last_bin():

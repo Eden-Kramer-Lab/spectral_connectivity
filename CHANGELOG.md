@@ -185,20 +185,28 @@ The migration guide for code written against 2.x is
     intervals for band means and band power, reduced as `frequency_band_reduce`
     reduces them. Tapers of the same samples may not be left out: they are
     correlated across nearby frequencies, and in simulation a nominal 95%
-    interval then covered about 45-80% of band means, against 92-96% leaving
-    out trials (87% at weak coherence). Integrals that take part of the last
+    interval then covered about 40-83% of band means. For the same reason
+    `phase_slope_index` refuses it when there are at least 3 trials to leave
+    out instead. A band mean of `coherence_phase` whose bins' phases are spread
+    around the circle (a lag that turns the phase a full cycle across the band)
+    warns. Integrals that take part of the last
     bin's cell of one-sided coefficients passed directly, and `delay` with a
     `frequency_resolution` wider than its bin spacing, are refused.
   - `interval_center="bias_corrected"` centers the interval on the jackknife's
-    bias-corrected estimate, for band statistics of biased measures: with 10
-    trials it covered 92-99% for band-mean spectral Granger and partial
-    coherence, where the default covered 40-94%.
+    bias-corrected estimate, for band means of coherence, phase-locking value,
+    partial coherence and spectral Granger. Averaging a band shrinks the spread
+    but not the bias, so the default center covers less the more independent
+    bins a band has: for a magnitude-squared coherence of 0.07 over 20-50 Hz
+    with 5 trials, 85% with 1 s windows and 44-47% with 5 s ones, against
+    91-93%.
   - `keep_replicates=True` returns the leave-one-out `replicates`, for an
     interval on any other statistic through `jackknife_confidence_interval`,
     and `replicate_is_valid` marks the ones that count in each bin where
     artifacts drop trials from some time windows.
-  - No interval is a test for coupling; see the Notes of the docstring, which
-    give the measured coverage.
+  - No interval is a test for coupling. The intervals are for the spectrum
+    smoothed over the taper bandwidth, and are too narrow for power when
+    trials differ strongly in amplitude, for maxima, and for the frequency of a
+    peak. The Notes of the docstring give the measured coverage.
 - `observations_are_time_segments`, an optional `SpectralTransform` attribute
   and a keyword-only `Connectivity` argument and property: whether a trial's
   observations are segments of it in time (`Welch` sets it) rather than tapers
@@ -768,11 +776,7 @@ The migration guide for code written against 2.x is
   coverage of a Gaussian mean at five observations: 0.95, against 0.88).
   `"auto"` selects `fisher_squared` for `partial_coherence` and `fisher` for
   `phase_locking_value` and `imaginary_coherence`, whose lower bounds and
-  bias-corrected estimates are clamped at 0, and for the signed
-  `weighted_phase_lag_index`, whose bounds then stay within `[-1, 1]`. (In
-  simulation, leaving out trials, its 95% intervals covered 94-97% at a true
-  index of 0-0.86 with 3 or 5 tapers per trial, against 85-95% on the
-  untransformed scale.) Circular bounds are wrapped to
+  bias-corrected estimates are clamped at 0. Circular bounds are wrapped to
   `(-pi, pi]` (lower above upper means the interval crosses `+/-pi`); an
   interval whose half-width reaches `pi` is reported as `(-pi, pi)` with a
   warning. The docstrings state the intervals' measured limits: they are not
@@ -1018,6 +1022,10 @@ Entries marked *Unreleased* fix defects that existed only in development
 builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 2.x is affected by them.
 
+- *Unreleased:* band integrals end the last bin's cell at the Nyquist
+  frequency, where that is known. Where the bin before the last one had been
+  removed, the cell reached past it: a flat density of 1 on bins 0, 1, 2 and 4 Hz with a Nyquist
+  frequency of 4.5 Hz integrated to 5.5 instead of 5.
 - *Unreleased:* the jackknife's whole-circle and saturated-coherence
   (Fisher boundary) warnings point at the caller's line, not at the package's
   internals. They did from `jackknife_confidence_interval`, but from

@@ -800,6 +800,7 @@ rhythm, so they are coherent in the beta band only:
 ...     "magnitude_squared_coherence",
 ...     leave_out="trial",
 ...     frequency_bands={"theta": (4, 8), "beta": (16, 24)},
+...     interval_center="bias_corrected",
 ...     keep_replicates=True,
 ... )
 >>> result.estimate.shape  # (n_time_windows, n_bands, n_signals, n_signals)
@@ -808,17 +809,19 @@ rhythm, so they are coherent in the beta band only:
 >>> lower, upper = result.confidence_interval
 >>> beta = band("beta")
 >>> print(lower[0, beta, 0, 1].round(2), result.estimate[0, beta, 0, 1].round(2), upper[0, beta, 0, 1].round(2))
-0.61 0.64 0.66
+0.61 0.64 0.65
 
 ```
 
-For a band statistic of a biased measure, such as spectral Granger or
-partial coherence, center the interval on the jackknife's bias-corrected
-estimate: averaging a band shrinks the spread but not the bias, so an interval
-centered on the estimate misses (see the Notes of `Connectivity.jackknife`).
-Use it for band statistics only: at a single frequency the default center is
-adequate and the bias-corrected one can lower coverage, and for a band maximum
-the bias-corrected one lowers coverage.
+`interval_center="bias_corrected"` centers the interval on the jackknife's
+bias-corrected estimate. Use it for band means of coherence, the phase-locking
+value, partial coherence and spectral Granger, which are too high on average
+with few trials: averaging a band shrinks the spread but not that bias, so an
+interval centered on the estimate misses more often the more independent bins
+the band has. With 5 trials and a magnitude-squared coherence of 0.07, a
+nominal 95% interval for the 20-50 Hz mean covered 85% with 1 s windows and
+44-47% with 5 s ones, against 91-93% bias-corrected. Keep the default center for
+band means of power, phase and imaginary coherence, and at single frequencies.
 
 ```python
 >>> for center in ("estimate", "bias_corrected"):
@@ -835,6 +838,12 @@ bias_corrected 0.61 0.65
 
 ```
 
+The interval is for the measure of the spectrum smoothed over the taper
+bandwidth, so near a narrower peak it can miss the true value, and collecting
+more trials does not help. Trials of very different amplitude make intervals
+for power too narrow; more trials help little there too. The Notes of
+`Connectivity.jackknife` give the measured coverage.
+
 A band interval that excludes 0 is not evidence of coupling, with either
 center: the estimate is above 0 even for unrelated signals, and averaging a
 band narrows the interval around it. To test for coupling, test the band's
@@ -844,9 +853,10 @@ Leaving out one taper at a time is refused for bands. Different tapers'
 coefficients are uncorrelated at one frequency but correlated at frequencies
 within the bandwidth, so the tapers of a band are not independent
 observations and the interval would be too narrow: a nominal 95% interval
-covered about 45-80% of band means in simulation, against 92-96% leaving out trials
-at moderate or strong coherence. (Welch segments, which are not tapers of the
-same samples, may be left out one at a time.)
+covered about 40-83% of band means in simulation. (Welch segments, which are
+not tapers of the same samples, may be left out one at a time.)
+`phase_slope_index` combines frequencies too, and also refuses leaving out
+tapers when there are at least 3 trials.
 
 ```python
 >>> connectivity.jackknife(
@@ -863,7 +873,10 @@ ValueError: jackknife(frequency_bands=...) cannot leave out one taper at a time 
 For any other statistic of the measure, compute it from the estimate and from
 each of `result.replicates` (one per trial left out, untransformed, kept with
 `keep_replicates=True`) and pass both to `jackknife_confidence_interval`.
-Here, how much more coherent the signals are in beta than in theta. The
+The statistic must change smoothly with the data: a mean, difference, ratio or
+slope. Do not do this for a band's maximum or the frequency of a peak: the
+interval can be far too narrow, or have zero width at the wrong frequency,
+without a warning. Here, how much more coherent the signals are in beta than in theta. The
 default `transformation="identity"` suits a difference: it can be negative,
 so neither the log nor the `atanh` scale of a coherence applies to it.
 
@@ -875,10 +888,11 @@ so neither the log nor the `atanh` scale of a coherence applies to it.
 >>> difference = jackknife_confidence_interval(
 ...     result.estimate[:, beta] - result.estimate[:, theta],
 ...     result.replicates[:, :, beta] - result.replicates[:, :, theta],
+...     interval_center="bias_corrected",
 ... )
 >>> low, high = (bound[0, 0, 1] for bound in difference.confidence_interval)
 >>> print(round(float(low), 2), round(float(high), 2))  # excludes 0
-0.6 0.66
+0.6 0.67
 
 ```
 
@@ -900,7 +914,40 @@ trial either window has is left out, so its mask is the elementwise OR of the
 windows' masks: `valid[:, 0] | valid[:, 1]` for windows 0 and 1 of
 `valid = result.replicate_is_valid`. Do not leave the mask out there: that
 also counts the trials neither window has (ones only a third window kept),
-which leave the statistic unchanged and make its interval too narrow.
+which leave the statistic unchanged and make its interval too narrow. Check
+that each window has at least 3 trials of its own
+(`valid.sum(axis=0)`), since the OR does not: a window of 2 or 3 trials beside
+one of many gave 88-90% coverage in simulation.
+
+To compare two groups of different trials (two conditions, say), do not pair
+their replicates. Jackknife each group on the measure's transformed scale and
+combine the standard errors, with Welch's degrees of freedom:
+
+```python
+>>> import scipy.stats
+>>> def group_coherence(group):  # atanh of the band-mean coherence and its standard error
+...     jackknifed = Connectivity.from_transform(
+...         Multitaper(group, sampling_frequency=500, time_halfbandwidth_product=3)
+...     ).jackknife(
+...         "magnitude_squared_coherence",
+...         leave_out="trial",
+...         frequency_bands={"beta": (16, 24)},
+...         keep_replicates=True,
+...     )
+...     interval = jackknife_confidence_interval(
+...         np.arctanh(np.sqrt(jackknifed.estimate[0, 0, 0, 1])),
+...         np.arctanh(np.sqrt(jackknifed.replicates[:, 0, 0, 0, 1])),
+...     )
+...     return interval.bias_corrected, interval.standard_error**2, group.shape[1]
+>>> a, variance_a, n_a = group_coherence(trials[:, :4])
+>>> b, variance_b, n_b = group_coherence(trials[:, 4:])
+>>> variance = variance_a + variance_b
+>>> df = variance**2 / (variance_a**2 / (n_a - 1) + variance_b**2 / (n_b - 1))
+>>> half_width = scipy.stats.t.ppf(0.975, df) * np.sqrt(variance)
+>>> bool(a - b - half_width < 0 < a - b + half_width)  # the same coherence in both
+True
+
+```
 
 `jackknife_confidence_interval` is given no measure, so it does not move
 bounds into a measure's range as `Connectivity.jackknife` does: with
