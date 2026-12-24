@@ -66,6 +66,9 @@ def _band_integration_weights(
     it, so a band inside the range integrates the same with and without the
     range.
     """
+    stored = frequencies
+    # An integer grid's sums and differences can overflow its dtype.
+    frequencies = frequencies.astype(float)
     midpoints = (frequencies[1:] + frequencies[:-1]) / 2
     lower = np.concatenate(
         ([frequencies[0] - (frequencies[1] - frequencies[0]) / 2], midpoints)
@@ -81,7 +84,7 @@ def _band_integration_weights(
     # The last bin and its neighbour are all the rule needs.
     if (
         nyquist_frequency is not None
-        and _bins_on_bounds(frequencies[-2:], (nyquist_frequency,))[0][-1]
+        and _bins_on_bounds(stored[-2:], (nyquist_frequency,))[0][-1]
     ):
         upper[-1] = frequencies[-1]
         scale[-1] = 2.0
@@ -132,14 +135,15 @@ def _refuse_bands_in_the_last_cell(
     source: str,
     remedy: str,
 ) -> None:
-    """Refuse integral bands that take any of the last bin's cell, for a grid
-    of which nothing says whether that bin is the Nyquist bin.
+    """Refuse integral bands whose value depends on whether the last bin is the
+    Nyquist bin, for a grid of which nothing says so.
 
-    The integral folds the cell of the Nyquist bin, which only an even FFT
-    length has, so the last cell holds twice the band power for an even length
-    that it holds for an odd one. A band whose bound lies on the cell's edge,
-    by the rule that places a bin on a band's bound
-    (:func:`_frequency_interval_mask`), takes none of it.
+    Only an even FFT length has a Nyquist bin. Its cell ends at the bin and is
+    folded (counted twice); an ordinary bin's extends half a spacing above it
+    and is counted once. A band that takes all of the cell or none of it holds
+    the same power either way. One that cuts it does not, unless only by the
+    rounding that places a bin on a band's bound
+    (:func:`_frequency_interval_mask`).
 
     Parameters
     ----------
@@ -154,26 +158,34 @@ def _refuse_bands_in_the_last_cell(
     remedy : str
         What to do instead of ending the band below the cell, for the message.
     """
-    spacing = float(frequencies[-1] - frequencies[-2])
-    reaching = [
-        name
-        for name, (low, high) in frequency_bands.items()
-        if _band_integration_weights(frequencies, low, high, None, kept)[-1]
-        > _on_bound_allowance(spacing, frequencies[-1], high)
-    ]
-    if not reaching:
+    before_last, last = (float(frequency) for frequency in frequencies[-2:])
+    lower, upper = (before_last + last) / 2, last + (last - before_last) / 2
+
+    def depends(low: float, high: float) -> bool:
+        ordinary, folded = (
+            _band_integration_weights(frequencies, low, high, nyquist_frequency, kept)[-1]
+            for nyquist_frequency in (None, last)
+        )
+        # A bound beyond the cell does not cut it, however coarse its rounding.
+        allowance = max(
+            _on_bound_allowance(last - before_last, frequencies[-1], bound)
+            for bound in (max(low, before_last), min(high, upper))
+        )
+        return bool(abs(ordinary - folded) > allowance)
+
+    cutting = [name for name, bounds in frequency_bands.items() if depends(*bounds)]
+    if not cutting:
         return
-    last_cell = float(frequencies[-2] + frequencies[-1]) / 2
     msg = (
         f"frequency_reduction='integral' cannot integrate "
-        f"band{'s' if len(reaching) > 1 else ''} "
-        f"{', '.join(repr(name) for name in reaching)}: the band reaches the cell "
-        f"of the last frequency bin ({float(frequencies[-1])!r}), above "
-        f"{last_cell!r}, and {source} no Nyquist frequency. The integral folds the "
-        "cell of the Nyquist bin, which the last bin of an FFT is for an even "
-        "length and is not for an odd one, so the cell holds twice the band power "
-        "in one case that it holds in the other. "
-        f"{remedy}, or end the band at or below {last_cell!r}."
+        f"band{'s' if len(cutting) > 1 else ''} "
+        f"{', '.join(repr(name) for name in cutting)}: the band takes part of the "
+        f"cell of the last frequency bin ({last!r}), from {lower!r} to {upper!r}, "
+        f"and {source} no Nyquist frequency. The last bin is the Nyquist bin for an "
+        "even FFT length and not for an odd one, and the power in part of its cell "
+        f"differs between the two, by up to a factor of two. {remedy}, or choose a "
+        f"band that takes none of the cell (ends at or below {lower!r}) or all of it "
+        f"(starts at or below {lower!r} and ends at or above {upper!r})."
     )
     raise ValueError(msg)
 
@@ -189,32 +201,41 @@ def _recorded_nyquist_frequency(attrs: Mapping[Any, Any]) -> float | None:
     return None if nyquist_frequency is None else float(nyquist_frequency)
 
 
-def _nyquist_frequency(
-    attrs: Mapping[Any, Any], frequencies: NDArray[np.floating] | None
-) -> float | None:
-    """The Nyquist frequency of a one-sided spectrum, if known.
+def _nyquist_of_variable(
+    variable: xr.DataArray,
+    result: xr.DataArray | xr.Dataset,
+    frequencies: NDArray[np.floating],
+) -> tuple[float | None, bool]:
+    """The Nyquist frequency of the one-sided spectrum ``variable`` holds.
 
-    ``attrs`` are a result's attributes and ``frequencies`` its grid as
-    computed. A result records ``nyquist_frequency`` (or, from 2.x,
+    A result records ``nyquist_frequency`` (or, from 2.x,
     ``mt_nyquist_frequency``) when its sampling rate or normalized grid is
-    known, or its coefficients are two-sided, whose length places it; the
-    grid has a bin there only for an even FFT length. A result of the 3.x
-    wrappers without that record comes from one-sided coefficients of no
-    known rate, and nothing says whether its last bin is the Nyquist bin
-    (:func:`_require_known_last_cell` refuses the integrals that depend on
-    it). Any other result without it says nothing about its grid, and one
-    anchored at 0 is taken to be a complete one-sided spectrum whose last bin
-    is Nyquist. Only the grid as computed can say so: cropping or decimating
-    it makes an interior bin the last one, so pass the grid before either.
+    known, or its coefficients are two-sided, whose length places it; the grid
+    has a bin there only for an even FFT length. A variable without a record
+    has that of ``result``, whose ``frequency`` coordinate it shares.
+
+    Without either, a result of the 3.x wrappers comes from one-sided
+    coefficients of no known rate, and nothing says whether its last bin is
+    the Nyquist bin. Any other says nothing about its grid, and one anchored
+    at 0 is taken to be a complete one-sided spectrum whose last bin is
+    Nyquist.
+
+    Returns
+    -------
+    nyquist_frequency : float or None
+        ``None`` if it is unknown, or if the grid is not anchored at 0.
+    is_known : bool
+        Whether that says what the last bin is (a guess counts).
     """
-    nyquist_frequency = _recorded_nyquist_frequency(attrs)
-    if nyquist_frequency is not None:
-        return nyquist_frequency
-    if frequencies is None or _WRAPPER_RESULT_ATTR in attrs:
-        return None
-    if frequencies.ndim != 1 or frequencies.size < 2 or frequencies[0] != 0.0:
-        return None
-    return float(frequencies[-1])
+    for attrs in (variable.attrs, result.attrs):
+        nyquist_frequency = _recorded_nyquist_frequency(attrs)
+        if nyquist_frequency is not None:
+            return nyquist_frequency, True
+    if _WRAPPER_RESULT_ATTR in variable.attrs or _WRAPPER_RESULT_ATTR in result.attrs:
+        return None, False
+    if frequencies.size < 2 or frequencies[0] != 0.0:
+        return None, True
+    return float(frequencies[-1]), True
 
 
 # ``long_name`` of a spectral density integrated over a band.
@@ -586,65 +607,76 @@ def _measure_of(data: xr.DataArray) -> str:
     return str(data.attrs.get("measure", "" if data.name is None else data.name))
 
 
-def _require_known_last_cell(
+def _check_integral(
     result: xr.DataArray | xr.Dataset,
     frequencies: NDArray[np.floating],
     frequency_bands: Mapping[str, tuple[float, float]],
-    kept: _KeptBins | None,
     *,
+    circular: bool | None,
+    kept: _KeptBins | None,
     last_bin_may_be_nyquist: bool | None,
 ) -> None:
-    """Refuse a band integral over the last bin's cell when nothing says
-    whether that bin is the Nyquist bin.
+    """Refuse integrals that are undefined, or that the grid leaves unknown.
 
-    A variable of the 3.x wrappers records its Nyquist frequency whenever it
-    is known; one without the record comes from one-sided coefficients of no
-    known sampling rate, which give neither their FFT length nor anything else
-    that tells an even length from an odd one (a real signal's coefficients
-    are real at Nyquist, but can be real anywhere). A band that takes any of
-    the last bin's cell is refused for it, and for a variable without
-    attributes of its own in a Dataset of the wrappers that records none (it
-    is integrated with the Dataset's answer, which has none to give). See
-    :func:`_refuse_bands_in_the_last_cell`.
+    First a measure without an integral, whatever its last bin is; then a
+    recorded Nyquist frequency below the last bin; then a band whose value
+    depends on whether the last bin is the Nyquist bin, for a variable of
+    which nothing says so (:func:`_nyquist_of_variable`,
+    :func:`_refuse_bands_in_the_last_cell`). The coefficients cannot say
+    either: a real signal's are real at Nyquist, but can be real anywhere.
 
-    ``last_bin_may_be_nyquist`` is whether the last bin can be an FFT's
-    Nyquist bin, when the caller knows the grid as computed. When ``None``, a
-    variable's own record of an evenly spaced grid says so, also after bins
-    were selected from it, and otherwise its bins do.
+    The parameters are those of :func:`_reduce_frequency_bands`.
     """
-    if last_bin_may_be_nyquist is False:
-        return
-    variables = result.data_vars.values() if isinstance(result, xr.Dataset) else [result]
-
-    def unknown(variable: xr.DataArray) -> bool:
-        # The attributes that answer for the variable, as in _reduce_dataarray.
-        answers_for_itself = (
-            _WRAPPER_RESULT_ATTR in variable.attrs
-            or _recorded_nyquist_frequency(variable.attrs) is not None
+    variables = [
+        variable
+        for variable in (
+            result.data_vars.values() if isinstance(result, xr.Dataset) else [result]
         )
-        attrs = variable.attrs if answers_for_itself else result.attrs
-        return (
-            _WRAPPER_RESULT_ATTR in attrs
-            and _recorded_nyquist_frequency(attrs) is None
+        if "frequency" in variable.dims
+    ]
+    for variable in variables:
+        _band_reduction(
+            _measure_of(variable),
+            "integral",
+            circular=circular,
+            units=variable.attrs.get("units"),
+            is_complex=np.iscomplexobj(variable),
+        )
+    for variable in variables:
+        nyquist_frequency, is_known = _nyquist_of_variable(variable, result, frequencies)
+        if nyquist_frequency is not None:
+            before_last, last = (float(frequency) for frequency in frequencies[-2:])
+            # Not ``<``, which a NaN would pass.
+            if not nyquist_frequency >= last - _FFT_STEP_TOLERANCE * (last - before_last):
+                msg = (
+                    f"The result records nyquist_frequency={nyquist_frequency!r}, but its "
+                    f"last frequency bin is {last!r}, and no bin lies above the Nyquist "
+                    "frequency. Record half the sampling rate, in the units of the "
+                    "frequency coordinate: result.assign_attrs(nyquist_frequency=...)."
+                )
+                raise ValueError(msg)
+        if (
+            not is_known
+            and last_bin_may_be_nyquist is not False
             and (
-                last_bin_may_be_nyquist is True
-                or "frequency_bin_spacing" in attrs
+                last_bin_may_be_nyquist
+                # The record of an evenly spaced grid outlasts any selection.
+                or "frequency_bin_spacing" in {**result.attrs, **variable.attrs}
                 or _may_be_fft_bins(frequencies)
             )
-        )
-
-    if any("frequency" in variable.dims and unknown(variable) for variable in variables):
-        _refuse_bands_in_the_last_cell(
-            frequencies,
-            frequency_bands,
-            kept=kept,
-            source="the result, computed from one-sided coefficients, records",
-            remedy="Compute the result from the two-sided coefficients (np.fft.fft, "
-            "with frequencies from np.fft.fftfreq); or, if you know the Nyquist "
-            "frequency (half the sampling rate), compute it without frequency_bands "
-            "and pass the DataArray's result.assign_attrs(nyquist_frequency=...) to "
-            "frequency_band_reduce",
-        )
+        ):
+            _refuse_bands_in_the_last_cell(
+                frequencies,
+                frequency_bands,
+                kept=kept,
+                source="the result (computed from one-sided coefficients) records",
+                remedy="Compute it from the two-sided coefficients (np.fft.fft, with "
+                "frequencies from np.fft.fftfreq); or compute it without "
+                "frequency_bands and frequency_range, record its Nyquist frequency with "
+                "result.assign_attrs(nyquist_frequency=...) (its last bin for an even "
+                "FFT length, half a bin above that for an odd one), and pass that to "
+                "frequency_band_reduce",
+            )
 
 
 def _reduce_frequency_bands(
@@ -653,19 +685,10 @@ def _reduce_frequency_bands(
     *,
     frequency_reduction: Literal["mean", "integral"],
     circular: bool | None,
-    nyquist_frequency: float | None,
     kept: _KeptBins | None = None,
     last_bin_may_be_nyquist: bool | None = None,
 ) -> xr.DataArray | xr.Dataset:
-    """:func:`frequency_band_reduce` with the grid's Nyquist bin given.
-
-    ``nyquist_frequency`` is the frequency of the one-sided spectrum's Nyquist
-    bin, or ``None`` if the grid does not reach it or is not one-sided. A
-    variable that records its own is integrated with that one (a Dataset
-    assembled from result variables has no attributes of its own), and one of
-    the 3.x wrappers that records none is never integrated with a guess: an
-    integral that depends on its last bin is refused
-    (:func:`_require_known_last_cell`).
+    """:func:`frequency_band_reduce`, also for a grid the wrappers cut.
 
     ``kept`` is given when ``result`` was left uncropped for an integral (see
     :func:`_band_integration_weights`). The bands are then bands of the kept
@@ -674,7 +697,7 @@ def _reduce_frequency_bands(
     ``last_bin_may_be_nyquist`` is given by a caller that knows the grid as
     computed. When ``False`` (the wrappers' decimation dropped its last bin,
     or no FFT has its bins), the last bin is an ordinary one and no integral
-    is refused for it.
+    is refused for it. When ``None``, ``result`` itself has to say.
     """
     if "frequency" not in result.dims:
         msg = "result must have a 'frequency' dimension."
@@ -684,25 +707,32 @@ def _reduce_frequency_bands(
     _band_masks(
         frequencies, frequency_bands, frequency_reduction=frequency_reduction, kept=kept
     )
+    non_reducible_variables = sorted(
+        str(name)
+        for name, data in (result.data_vars.items() if isinstance(result, xr.Dataset) else ())
+        if "frequency" in data.dims
+        and (
+            name == "global_coherence_vectors" or str(name).endswith(("_filters", "_patterns"))
+        )
+    )
+    if non_reducible_variables:
+        names = ", ".join(repr(name) for name in non_reducible_variables)
+        msg = (
+            "Frequency-band reduction is not defined for spatial filters, "
+            "patterns, or component vectors because their sign/phase is "
+            f"arbitrary at each frequency; offending variables: {names}. "
+            "Select the scalar score variable from the Dataset and pass that "
+            "DataArray to frequency_band_reduce, or keep the full "
+            "frequency-resolved Dataset."
+        )
+        raise ValueError(msg)
     if frequency_reduction == "integral":
-        for variable in (
-            result.data_vars.values() if isinstance(result, xr.Dataset) else [result]
-        ):
-            if "frequency" in variable.dims:
-                # A measure without an integral is refused as such, whatever
-                # its last bin is.
-                _band_reduction(
-                    _measure_of(variable),
-                    frequency_reduction,
-                    circular=circular,
-                    units=variable.attrs.get("units"),
-                    is_complex=np.iscomplexobj(variable),
-                )
-        _require_known_last_cell(
+        _check_integral(
             result,
             frequencies,
             frequency_bands,
-            kept,
+            circular=circular,
+            kept=kept,
             last_bin_may_be_nyquist=last_bin_may_be_nyquist,
         )
     band_names = list(frequency_bands)
@@ -726,19 +756,15 @@ def _reduce_frequency_bands(
 
     def _reduce_dataarray(data: xr.DataArray) -> xr.DataArray:
         measure = _measure_of(data)
-        # A variable of the wrappers is integrated with the Nyquist frequency
-        # it records, never with ``result``'s (without one, no band here takes
-        # any of its last cell: see _require_known_last_cell); any other
-        # variable with ``result``'s.
-        own_nyquist = _recorded_nyquist_frequency(data.attrs)
-        knows_its_grid = own_nyquist is not None or _WRAPPER_RESULT_ATTR in data.attrs
+        # Unknown only where no band depends on it: see _check_integral.
+        nyquist_frequency, _ = _nyquist_of_variable(data, result, frequencies)
         reducer = _band_reducer(
             frequencies,
             frequency_bands,
             frequency_reduction=frequency_reduction,
             measure=measure,
             units=data.attrs.get("units"),
-            nyquist_frequency=own_nyquist if knows_its_grid else nyquist_frequency,
+            nyquist_frequency=nyquist_frequency,
             circular=circular,
             is_complex=np.iscomplexobj(data),
             kept=kept,
@@ -824,26 +850,6 @@ def _reduce_frequency_bands(
 
     if isinstance(result, xr.DataArray):
         return _reduce_dataarray(result)
-
-    non_reducible_variables = sorted(
-        str(name)
-        for name, data in result.data_vars.items()
-        if "frequency" in data.dims
-        and (
-            name == "global_coherence_vectors" or str(name).endswith(("_filters", "_patterns"))
-        )
-    )
-    if non_reducible_variables:
-        names = ", ".join(repr(name) for name in non_reducible_variables)
-        msg = (
-            "Frequency-band reduction is not defined for spatial filters, "
-            "patterns, or component vectors because their sign/phase is "
-            f"arbitrary at each frequency; offending variables: {names}. "
-            "Select the scalar score variable from the Dataset and pass that "
-            "DataArray to frequency_band_reduce, or keep the full "
-            "frequency-resolved Dataset."
-        )
-        raise ValueError(msg)
 
     # The band record lives on each reduced variable (see _reduce_dataarray).
     # Start from the attrs and coordinates on no frequency axis, then re-add every
@@ -958,13 +964,11 @@ def _decimate_and_reduce_frequencies(
     frequency_decimation: int,
     frequency_bands: Mapping[str, tuple[float, float]] | None,
     frequency_reduction: Literal["mean", "integral"],
-    nyquist_frequency: float | None,
     kept: _KeptBins | None = None,
 ) -> xr.DataArray | xr.Dataset:
     """Apply the wrappers' decimation and band reduction after the crop.
 
-    ``nyquist_frequency`` is that of the grid as computed, before cropping
-    (see :func:`_nyquist_frequency`). ``kept`` is given when ``result`` was
+    ``kept`` is given when ``result`` was
     left uncropped for an integral (see :func:`_band_integration_weights`).
     """
     selected = result
@@ -994,7 +998,6 @@ def _decimate_and_reduce_frequencies(
             frequency_bands,
             frequency_reduction=frequency_reduction,
             circular=None,
-            nyquist_frequency=nyquist_frequency,
             kept=kept,
             last_bin_may_be_nyquist=last_bin_may_be_nyquist,
         )

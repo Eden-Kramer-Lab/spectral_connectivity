@@ -186,8 +186,8 @@ The migration guide for code written against 2.x is
     reduces them. Tapers of the same samples may not be left out: they are
     correlated across nearby frequencies, and in simulation a nominal 95%
     interval then covered about 45-80% of band means, against 92-96% leaving
-    out trials (87% at weak coherence). Integrals that may reach the Nyquist
-    bin of one-sided coefficients passed directly, and `delay` with a
+    out trials (87% at weak coherence). Integrals that take part of the last
+    bin's cell of one-sided coefficients passed directly, and `delay` with a
     `frequency_resolution` wider than its bin spacing, are refused.
   - `interval_center="bias_corrected"` centers the interval on the jackknife's
     bias-corrected estimate, for band statistics of biased measures: with 10
@@ -1541,34 +1541,33 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   at 8 Hz). An integrated band is labeled `"Band power"` or `"Band
   cross-power"` in `(units)^2` rather than keeping the density's `"Power
   spectral density"` label and `(units)^2/Hz`.
-- *Unreleased:* Band integrals of a result whose sampling rate is not
-  recorded took its last bin as the Nyquist bin whatever the FFT length:
-  one-sided coefficients given to `fourier_connectivity` with a frequency
-  coordinate in Hz, and a transform passed to `connectivity_to_xarray` that
-  records no rate. For an odd length, which has no Nyquist bin, a band ending
-  on the last bin counted the bin's whole cell where half of it lies in the
-  band (band power of 12.68 where the same data as two-sided coefficients
-  gave 6.34, for 9 samples), in the wrapper and in `frequency_band_reduce`
-  applied to its result. Two-sided coefficients give their FFT length, so
-  their results now record `nyquist_frequency` from it when no rate is known
-  (the last non-negative bin for an even length, half a bin above it for an
-  odd one). One-sided coefficients record neither a length nor a rate, and
-  their coefficients cannot show it (a real last coefficient does not mean
-  an even length), so nothing is recorded for them and an `"integral"` band
-  that takes any of their last bin's cell now raises `ValueError`, for even
-  lengths too, where the result used to be right: pass the two-sided
-  coefficients, end the band at the midpoint of the last two bins, or record
-  the Nyquist frequency, if you know it, on the unreduced DataArray
-  (`result.assign_attrs(nyquist_frequency=...)`) and reduce that. Bins whose
-  spacing rules an FFT out (a wavelet transform's log-spaced frequencies),
-  bands below that cell, band means, and one-sided coefficients on a normalized
-  grid (cycles/sample, Nyquist at 0.5) are integrated as before, and so is a
-  grid whose last bin the wrapper's `frequency_decimation` dropped.
-  `frequency_band_reduce` judges the last bin of the result it is given, so
-  for such a result already cropped or decimated, crop or decimate in the
-  wrapper call that reduces to bands. A result
-  that does not come from the wrappers, or whose attributes were dropped, is
-  read as before.
+- *Unreleased:* An `"integral"` band that takes only part of the last bin's
+  cell of a one-sided result now raises `ValueError` when nothing records
+  whether that bin is the Nyquist bin: for one-sided coefficients given to
+  `fourier_connectivity` with a frequency coordinate in Hz, and for a one-sided
+  transform passed to `connectivity_to_xarray` that records no rate, in the
+  wrapper and in `frequency_band_reduce` applied to its result. Such a grid
+  starting at 0 Hz had its last bin taken for the Nyquist bin whatever the FFT
+  length, but an odd length has none, and a band ending on the last bin came
+  out too high there (12.68 where the same data as two-sided coefficients gave
+  6.34, for 9 samples). The coefficients do not reveal the length, so even
+  lengths, which were right, are refused too, and so are evenly or octave-spaced
+  wavelet frequencies, which could be an FFT's. End the band at or below the
+  midpoint of the last two bins or at least half a bin above the last one, pass
+  the two-sided coefficients, or record the Nyquist frequency with
+  `result.assign_attrs(nyquist_frequency=...)` and reduce that; the
+  `frequency_band_reduce` docstring has the details.
+- *Unreleased:* Results of two-sided coefficients with no known sampling rate
+  record `nyquist_frequency` from their FFT length: the last non-negative bin
+  for an even length, half a bin above it for an odd one. Band power up to the
+  last bin of a two-sided transform of odd length that records no rate was too
+  high, as above.
+- *Unreleased:* `frequency_band_reduce` refuses to integrate a result whose
+  recorded `nyquist_frequency` lies below its last bin, which no grid can have.
+  It was read as "no Nyquist bin", which halved the last bin's share of a band
+  ending there.
+- *Unreleased:* Band integrals on a frequency coordinate of small integers (such
+  as int16 above 16383 Hz) no longer overflow, which gave wrong band power.
 - *Unreleased:* Band integrals keep the Nyquist bin of a frequency coordinate
   that does not hold the Nyquist frequency exactly. The last bin is at
   `nyquist_frequency` by the rule that places a bin on a band's bound, so a

@@ -389,6 +389,21 @@ def test_band_power_up_to_the_last_bin_without_a_recorded_rate(n_samples):
         band_power(one_sided, ["below", "top"])
 
 
+@pytest.mark.parametrize("n_samples", [2, 3])
+def test_the_shortest_two_sided_transforms_record_their_nyquist_frequency(n_samples):
+    """Two bins are enough to place it."""
+
+    class ShortTransform:
+        frequencies = np.fft.fftfreq(n_samples, 1 / 250)
+        time = np.array([0.0])
+
+        def fft(self):
+            return np.ones((1, 4, 1, n_samples, 2), dtype=complex)
+
+    result = connectivity_to_xarray(ShortTransform(), method="power")
+    assert result.attrs["nyquist_frequency"] == pytest.approx(125.0, rel=1e-12)
+
+
 def test_a_two_sided_transform_of_one_bin_records_no_nyquist_frequency():
     """One bin at 0 Hz places no Nyquist frequency, and power is computed."""
 

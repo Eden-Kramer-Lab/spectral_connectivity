@@ -2492,16 +2492,16 @@ def _impulse_coefficients(n_samples):
 )
 @pytest.mark.parametrize(
     "band",
-    [(-0.5, 0.0), (-0.25, 0.0), (-0.5, 0.5), (-1.0, -0.49)],
-    ids=["half", "part", "whole", "edge"],
+    [(-0.5, 0.0), (-0.25, 0.0), (-0.5, 0.49), (0.0, 9.0), (-1.0, -0.49)],
+    ids=["half", "part", "nearly whole", "above", "edge"],
 )
-def test_band_power_in_the_last_cell_of_one_sided_coefficients_is_refused(
+def test_band_power_in_part_of_the_last_cell_of_one_sided_coefficients_is_refused(
     monkeypatch, n_samples, coefficients, band
 ):
     """One-sided coefficients do not record their FFT length, and only an even
     length has a Nyquist bin, whose cell the integral folds: a band that
-    reaches the last bin's cell holds twice the power for an even length that
-    it holds for an odd one. Nothing in the coefficients says which. (The last
+    takes part of the last bin's cell, and not all of it, holds a different
+    power for an even length and for an odd one. Nothing in the coefficients says which. (The last
     bin of a real signal is real at Nyquist, but that of nine-sample impulses
     is real too, at 4 Hz below a Nyquist of 4.5 Hz.) The band is refused,
     before power is computed; two-sided coefficients give their length, and
@@ -2525,9 +2525,33 @@ def test_band_power_in_the_last_cell_of_one_sided_coefficients_is_refused(
     _refuse_computing(monkeypatch, "power")
     with pytest.raises(
         ValueError,
-        match=rf"band 'top': .*above {last - 0.5!r}.*one-sided coefficients record no Nyquist.*two-sided",
+        match=rf"band 'top': .*from {last - 0.5!r} to {last + 0.5!r}.*one-sided coefficients record no Nyquist.*two-sided",
     ):
         one_sided.jackknife("power", **kwargs)
+
+
+@pytest.mark.parametrize("n_samples", [9, 10], ids=["odd", "even"])
+def test_band_power_holding_the_whole_last_cell_needs_no_fft_length(n_samples):
+    """An even length's folded half cell and an odd length's whole one hold the
+    same power, so a band that takes all of the cell is integrated to what the
+    two-sided coefficients give, however far above the grid it ends."""
+    two_sided, one_sided = _real_signal_coefficients(n_samples)
+    last = float(two_sided.frequencies[-1])
+    kwargs = {
+        "leave_out": "trial",
+        "frequency_bands": {
+            "cell": (last - 0.5, last + 0.5),
+            "top": (2, 1000),
+            "all": (0, np.float32(1e9)),
+        },
+        "frequency_reduction": "integral",
+        "one_sided": True,
+    }
+    _assert_same_interval(
+        one_sided.jackknife("power", **kwargs),
+        two_sided.jackknife("power", **kwargs),
+        rtol=1e-10,
+    )
 
 
 def _one_sided_band_power(connectivity, band):

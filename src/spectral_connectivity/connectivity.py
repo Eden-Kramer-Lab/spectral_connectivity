@@ -3750,12 +3750,14 @@ class Connectivity:
             band (band power). ``"integral"`` needs ``frequency_bands``.
 
             Band power counts the bins at 0 Hz and the Nyquist frequency once
-            and every other bin twice, and one-sided coefficients do not say whether their last bin is the
-            Nyquist bin. Unless they come from a transform of this package, an
-            integral over a band that goes above the midpoint of their last two
-            bins is therefore refused: end the band there, or pass two-sided
-            coefficients. (Bins that cannot be an FFT's, such as a wavelet
-            transform's log-spaced frequencies, are integrated.)
+            and every other bin twice, and one-sided coefficients do not say
+            whether their last bin is the Nyquist bin. Unless they come from a
+            transform of this package, an integral over a band that takes only
+            part of the last bin's cell (half a bin either side of it) is
+            therefore refused: end the band at or below the midpoint of the
+            last two bins, or half a bin or more above the last one, or pass
+            two-sided coefficients. (Bins that cannot be an FFT's, such as a
+            wavelet transform's log-spaced frequencies, are integrated.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
@@ -3829,8 +3831,8 @@ class Connectivity:
             refuses, ``"integral"`` with ``one_sided=False``, a measure
             without a frequency axis (``phase_slope_index``, ``group_delay``),
             ``delay`` with a ``frequency_resolution`` wider than its bin
-            spacing, an ``"integral"`` band that may reach the Nyquist bin of
-            one-sided coefficients (see ``frequency_reduction``), and leaving
+            spacing, an ``"integral"`` band that takes part of what may be the
+            Nyquist bin's cell of one-sided coefficients (see ``frequency_reduction``), and leaving
             out tapers of the same samples (see Notes).
         TypeError
             If the measure is complex or returns several arrays, or
