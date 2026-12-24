@@ -768,7 +768,11 @@ The migration guide for code written against 2.x is
   coverage of a Gaussian mean at five observations: 0.95, against 0.88).
   `"auto"` selects `fisher_squared` for `partial_coherence` and `fisher` for
   `phase_locking_value` and `imaginary_coherence`, whose lower bounds and
-  bias-corrected estimates are clamped at 0. Circular bounds are wrapped to
+  bias-corrected estimates are clamped at 0, and for the signed
+  `weighted_phase_lag_index`, whose bounds then stay within `[-1, 1]`. (In
+  simulation, leaving out trials, its 95% intervals covered 94-97% at a true
+  index of 0-0.86 with 3 or 5 tapers per trial, against 85-95% on the
+  untransformed scale.) Circular bounds are wrapped to
   `(-pi, pi]` (lower above upper means the interval crosses `+/-pi`); an
   interval whose half-width reaches `pi` is reported as `(-pi, pi)` with a
   warning. The docstrings state the intervals' measured limits: they are not
