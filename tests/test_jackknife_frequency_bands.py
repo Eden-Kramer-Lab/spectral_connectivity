@@ -332,12 +332,13 @@ def test_replicates_give_an_interval_for_a_custom_statistic(time_series):
             for trial in range(_N_TRIALS)
         ]
     )
-    expected = jackknife_confidence_interval(
-        result.estimate[:, 2] - result.estimate[:, 0],
-        replicates[:, :, 2] - replicates[:, :, 0],
-    )
+    differences = replicates[:, :, 2] - replicates[:, :, 0]
     np.testing.assert_allclose(
-        difference.standard_error, expected.standard_error, rtol=1e-10, equal_nan=True
+        difference.standard_error,
+        np.sqrt((_N_TRIALS - 1) * differences.var(axis=0)),
+        rtol=1e-10,
+        atol=1e-14,
+        equal_nan=True,
     )
 
 
@@ -654,8 +655,8 @@ _TAPER_UNITS = [
 @pytest.mark.parametrize(("expectation_type", "n_trials"), _TAPER_UNITS)
 def test_bands_refuse_leaving_out_tapers(time_series, monkeypatch, expectation_type, n_trials):
     """Leaving out one taper at a time is refused for bands, before any measure
-    is computed. The message gives the reason and the measured coverage, and
-    the fix: leave out whole trials if there are 3, and otherwise that these
+    is computed. The message gives the reason, points to the Notes for the
+    measured coverage, and gives the fix: leave out whole trials if there are 3, and otherwise that these
     data have no valid band jackknife."""
     _, connectivity = _connectivity(time_series[:, :n_trials], expectation_type)
 
@@ -1021,6 +1022,15 @@ def test_delay_bands_are_bands_of_its_frequency_range():
         equal_nan=True,
     )
     assert np.isfinite(result.estimate[0, :, 3, 0, 1]).all()  # the zero-wrap candidate
+    # The deprecated keyword selects the bins strictly inside its bounds.
+    with pytest.warns(DeprecationWarning, match="frequencies_of_interest"):
+        deprecated = connectivity(signals).jackknife(
+            "delay",
+            leave_out="trial",
+            frequency_bands=bands,
+            frequencies_of_interest=(4.5, 50.5),
+        )
+    _assert_same_interval(deprecated, result)
 
     def band_values(data):
         full = connectivity(data)
@@ -1698,14 +1708,25 @@ def test_bias_corrected_bounds_by_hand_for_every_transformation(transformation):
 @pytest.mark.parametrize("method", ["imaginary_coherence", "phase_locking_value"])
 def test_a_magnitudes_bias_corrected_interval_is_never_inverted(method):
     """A bias-corrected center more than a half-width below 0 left the upper
-    bound below the lower one clamped at 0 (seed 1, 5 uncoupled trials:
-    imaginary_coherence at 44 and 60 Hz); both bounds are clamped now."""
-    signals = np.random.default_rng(1).standard_normal((100, 5, 2))
+    bound below the lower one clamped at 0; both bounds are clamped (5
+    uncoupled trials of a seed with such an interval for both measures)."""
+    signals = np.random.default_rng(3).standard_normal((100, 5, 2))
     _, connectivity = _connectivity(signals)
-    result = quietly(
-        connectivity.jackknife, method, leave_out="trial", interval_center="bias_corrected"
-    )
+    with pytest.warns(UserWarning, match="lie wholly outside"):
+        result = connectivity.jackknife(
+            method,
+            leave_out="trial",
+            interval_center="bias_corrected",
+            keep_replicates=True,
+        )
     lower, upper = (bound[..., 0, 1] for bound in result.confidence_interval)
+    unclamped = jackknife_confidence_interval(
+        result.estimate[..., 0, 1],
+        result.replicates[..., 0, 1],
+        transformation="fisher",
+        interval_center="bias_corrected",
+    )
+    assert (unclamped.confidence_interval[1] < 0).any()
     assert np.all(lower >= 0)
     assert np.all(upper >= lower)
 
@@ -2388,6 +2409,15 @@ def test_a_circular_transformation_makes_the_band_mean_circular(anti_phase_conne
     assert abs(known.estimate[0, 0, 0, 1]) > 3
     for name in ("estimate", "standard_error"):
         np.testing.assert_array_equal(getattr(own, name), getattr(known, name))
+    # No range is known for it, so its bias-corrected bounds are not clipped.
+    corrected = quietly(
+        anti_phase_connectivity.jackknife,
+        "phase_of_my_own",
+        interval_center="bias_corrected",
+        **kwargs,
+    )
+    lower, upper = (bound[0, 0, 0, 1] for bound in corrected.confidence_interval)
+    np.testing.assert_allclose((lower + upper) / 2, corrected.bias_corrected[0, 0, 0, 1])
     arithmetic = quietly(anti_phase_connectivity.jackknife, "phase_of_my_own", **kwargs)
     np.testing.assert_allclose(
         arithmetic.estimate[0, 0, 0, 1], phases[in_band].mean(), rtol=1e-12
@@ -2426,8 +2456,8 @@ def test_a_measure_without_a_frequency_axis_is_refused_for_bands(anti_phase_conn
 
 def test_bands_of_delay_with_frequency_resolution_are_refused(monkeypatch):
     """With ``frequency_resolution`` delay leaves the bins between the ones it
-    keeps NaN, so every band would be NaN: the jackknife refuses, before delay
-    is computed. The wrappers are not changed: they return those bands with
+    keeps NaN, so every band of more than one bin would be NaN: the jackknife refuses, before delay
+    is computed. The wrappers do not refuse: they return those bands with
     the request's other measures, which are as they would be alone."""
     rng = np.random.default_rng(0)
     leader = rng.standard_normal((503, 6))
@@ -2623,7 +2653,9 @@ def _impulse_coefficients(n_samples):
     ids=["noise", "impulses"],
 )
 @pytest.mark.parametrize(
-    "band", [(-0.5, 0.0), (-0.25, 0.0), (-0.5, 0.5)], ids=["half", "part", "whole"]
+    "band",
+    [(-0.5, 0.0), (-0.25, 0.0), (-0.5, 0.5), (-1.0, -0.49)],
+    ids=["half", "part", "whole", "edge"],
 )
 def test_band_power_in_the_last_cell_of_one_sided_coefficients_is_refused(
     monkeypatch, n_samples, coefficients, band
@@ -2714,6 +2746,8 @@ def test_an_fft_with_bins_removed_still_has_an_unknown_last_cell():
     [
         (np.fft.rfftfreq(3000, 1 / 1000).astype(np.float32), True),
         (np.round(np.fft.rfftfreq(300, 1 / 100), 2), True),
+        # Steps of 0.9 and 1 (rounded from 0.977): the smallest is not typical.
+        (np.round(np.fft.rfftfreq(1024, 1 / 1000), 1), True),
         (np.delete(np.fft.rfftfreq(3000, 1 / 1000), np.s_[170:190]), True),
         (np.arange(4.5, 40.0, 2.0), True),
         (np.array([10.0, 12.0]), True),
@@ -3051,3 +3085,99 @@ def test_a_band_interval_is_no_test_of_zero_coherence():
     # Five standard errors of a proportion over 400 datasets.
     np.testing.assert_allclose(contains_zero["estimate"], [0.06, 0.0], atol=0.06)
     np.testing.assert_allclose(contains_zero["bias_corrected"], [0.64, 0.38], atol=0.125)
+
+
+def test_an_unknown_transformation_is_refused(time_series, monkeypatch):
+    """Before anything is computed, and not taken for the circular one."""
+    _, connectivity = _connectivity(time_series)
+    _refuse_computing(monkeypatch, "power")
+    with pytest.raises(ValueError, match=r"transformation must be .* got 'fishr'"):
+        connectivity.jackknife("power", leave_out="trial", transformation="fishr")
+
+
+def test_bias_corrected_bounds_stay_below_the_measures_upper_end():
+    """A strong lagged coupling (directed transfer function near 1): bounds above
+    1 are clipped to it, and intervals wholly above it are counted."""
+    signals = np.random.default_rng(3).standard_normal((400, 5, 2))
+    signals[2:, :, 1] += 3 * signals[:-2, :, 0]
+    connectivity = Connectivity.from_transform(
+        Multitaper(signals, sampling_frequency=200, time_halfbandwidth_product=2)
+    )
+    with pytest.warns(UserWarning, match="lie wholly outside") as caught:
+        result = connectivity.jackknife(
+            "directed_transfer_function",
+            leave_out="trial",
+            interval_center="bias_corrected",
+            keep_replicates=True,
+        )
+    lower, upper = jackknife_confidence_interval(
+        result.estimate, result.replicates, interval_center="bias_corrected"
+    ).confidence_interval
+    assert np.nanmax(upper) > 1
+    np.testing.assert_array_equal(result.confidence_interval[0], np.clip(lower, 0, 1))
+    np.testing.assert_array_equal(result.confidence_interval[1], np.clip(upper, 0, 1))
+    n_above, n_below = np.count_nonzero(lower > 1), np.count_nonzero(upper < 0)
+    assert n_above > 0
+    (collapsed,) = [w for w in caught if "lie wholly outside" in str(w.message)]
+    assert f"jackknife: {n_above + n_below} of" in str(collapsed.message)
+
+
+def test_the_jackknifes_own_warnings_point_at_the_caller():
+    """The log scale's (a window of zeros) and that of too few trials (a
+    window that keeps two of five)."""
+    rng = np.random.default_rng(3)
+    shape = (2, 5, 1, 8, 1)
+    coefficients = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    coefficients[0] = 0
+    weights = np.ones(shape)
+    weights[1, 2:] = 0
+    connectivity = Connectivity(coefficients, observation_weights=weights, is_one_sided=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        connectivity.jackknife("power", leave_out="trial")
+    for message in ("log transform", "fewer than 3 trials in"):
+        (warning,) = [w for w in caught if message in str(w.message)]
+        assert warning.filename == __file__
+
+
+def test_a_bin_with_too_few_trials_gets_one_warning():
+    """Pairwise phase consistency is NaN for a single trial, so the replicates
+    of a window that keeps two are: that the window keeps too few says it."""
+    rng = np.random.default_rng(4)
+    shape = (2, 5, 1, 8, 2)
+    weights = np.ones((*shape[:-1], 1))
+    weights[1, 2:] = 0
+    connectivity = Connectivity(
+        rng.standard_normal(shape) + 1j * rng.standard_normal(shape),
+        observation_weights=weights,
+        is_one_sided=False,
+    )
+    with pytest.warns(UserWarning, match="fewer than 3 trials in"):
+        result = connectivity.jackknife(
+            "pairwise_phase_consistency", leave_out="trial", keep_replicates=True
+        )
+    assert np.isfinite(result.estimate[1, 1:, 0, 1]).all()
+    assert np.isnan(result.replicates[:2, 1, 1:, 0, 1]).all()
+
+
+def test_each_trials_segments_are_left_out_on_their_own():
+    """With ``expectation_type="tapers"`` a trial's interval is the one of the
+    trial alone."""
+    signals = np.random.default_rng(3).standard_normal((800, 2, 2))
+    signals[..., 1] += 0.6 * signals[..., 0]
+
+    def band_jackknife(data, expectation_type):
+        welch = Welch(data, sampling_frequency=200, segment_duration=0.5)
+        return Connectivity.from_transform(welch, expectation_type=expectation_type).jackknife(
+            "magnitude_squared_coherence",
+            leave_out="observation",
+            frequency_bands={"low": (4, 8), "high": (10, 30)},
+        )
+
+    result = band_jackknife(signals, "tapers")
+    assert result.leave_out_unit == "segment"
+    for trial in range(2):
+        alone = band_jackknife(signals[:, [trial]], "trials_tapers")
+        np.testing.assert_allclose(
+            result.standard_error[:, trial], alone.standard_error, rtol=1e-10, atol=1e-14
+        )

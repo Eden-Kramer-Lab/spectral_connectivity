@@ -2176,10 +2176,7 @@ class Connectivity:
         # wrappers read it for a labeled result's band integrals.
         provenance_metadata = getattr(transform, "_provenance_metadata", None)
         if provenance_metadata is not None:
-            recorded = provenance_metadata()
-            nyquist_frequency = recorded.get("nyquist_frequency")
-            if nyquist_frequency is None and recorded.get("sampling_frequency") is not None:
-                nyquist_frequency = recorded["sampling_frequency"] / 2
+            nyquist_frequency = provenance_metadata().get("nyquist_frequency")
             if nyquist_frequency is not None:
                 connectivity._nyquist_frequency = float(nyquist_frequency)
         return connectivity
@@ -4186,24 +4183,21 @@ class Connectivity:
         if resolved_transformation == "fisher" and method in _NONNEGATIVE_MAGNITUDE_MEASURES:
             # tanh maps the atanh-scale interval onto [-1, 1], but a magnitude
             # cannot be negative: clamp at 0, as fisher_squared's back-transform
-            # does for magnitude-squared coherence. A bias-corrected center can
-            # put the whole interval below 0, so the upper bound is clamped too
-            # (the estimate's interval always has a nonnegative upper bound).
+            # does for magnitude-squared coherence. (Only a bias-corrected
+            # upper bound can be negative; it is clipped below.)
             lower, upper = result.confidence_interval
             result = replace(
                 result,
                 bias_corrected=np.maximum(result.bias_corrected, 0.0),
-                confidence_interval=(np.maximum(lower, 0.0), np.maximum(upper, 0.0)),
+                confidence_interval=(np.maximum(lower, 0.0), upper),
             )
         if interval_center == "bias_corrected":
             result = self._interval_within_range(result, method)
-        undefined = np.isnan(leave_one_out)
-        if replicate_is_valid is not None:
-            undefined &= replicate_is_valid
-        # Bins with too few units have had their own warning.
+        # A replicate that does not count in a bin is the estimate there, so one
+        # that is NaN counts. Bins with too few units have had their warning.
         n_undefined = int(
             np.count_nonzero(
-                undefined.any(axis=0)
+                np.isnan(leave_one_out).any(axis=0)
                 & np.isfinite(full_estimate)
                 & (np.asarray(result.n_replicates) > 0)
             )
