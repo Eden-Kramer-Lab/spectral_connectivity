@@ -158,6 +158,46 @@ Prefer the wrapper's labeled results so you never index these by hand.
 - **Band summaries.** Use `frequency_bands={"theta": (4, 8)}` rather than
   averaging frequency bins by hand: phase measures get a circular mean and
   complex measures a complex mean.
+- **Intervals for band statistics leave out trials.** Pass the bands to
+  `Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)`,
+  which reduces every leave-one-out replicate to the bands before forming the
+  interval. Do not average a per-frequency jackknife over a band:
+  `leave_out="observation"` leaves out tapers (segments, for `Welch`), and
+  tapers' coefficients are correlated across nearby frequencies, so the band
+  interval is too narrow (see the Notes of `Connectivity.jackknife`), and
+  `frequency_bands` refuses it (as `phase_slope_index` does with 3 or more
+  trials). For band means of coherence, `phase_locking_value`,
+  `partial_coherence` and spectral Granger pass
+  `interval_center="bias_corrected"`; keep the default for power, phase and
+  `imaginary_coherence`, and at single frequencies. A band interval that
+  excludes 0 is not evidence of coupling: use `Connectivity.surrogate_test`.
+  For another statistic over frequencies that changes smoothly with the data
+  (a difference, ratio or slope; not a maximum or the frequency of a peak,
+  whose intervals can be far too narrow without a warning), compute it from the
+  replicates of `leave_out="trial"` (`keep_replicates=True`) and pass them to
+  `statistics.jackknife_confidence_interval`. Leaving out trials needs at
+  least 3. `JackknifeResult.leave_out_unit` says what the replicates left out
+  (`"trial"`, `"taper"` or `"segment"`), and where artifacts drop a trial from
+  some bins, `replicate_is_valid` marks the replicates that count in each bin
+  (for a statistic of several bins, pass the elementwise OR of their masks,
+  and check that each bin has at least 3).
+
+  ```python
+  >>> from spectral_connectivity import Connectivity, Multitaper
+  >>> banded = Connectivity.from_transform(
+  ...     Multitaper(time_series, sampling_frequency=500, time_halfbandwidth_product=2)
+  ... ).jackknife(
+  ...     "magnitude_squared_coherence", leave_out="trial", frequency_bands={"theta": (4, 8)},
+  ...     interval_center="bias_corrected", keep_replicates=True,
+  ... )
+  >>> banded.estimate.shape  # (n_time_windows, n_bands, n_signals, n_signals)
+  (1, 1, 2, 2)
+  >>> banded.replicates.shape[0]  # one replicate per trial
+  20
+  >>> banded.frequency_bands, banded.leave_out_unit
+  ({'theta': (4, 8)}, 'trial')
+
+  ```
 - **Other transforms.** For a `Welch`, `ShortTimeFourierTransform`,
   `MorletWavelet`, or your own transform, call
   `spectral_connectivity.connectivity_to_xarray(transform,
@@ -222,29 +262,42 @@ True
 
 ## Uncertainty
 
-`Connectivity.jackknife(method)` returns a bias-corrected estimate, standard
-error, and confidence interval by leaving out one trial or taper at a time:
+`Connectivity.jackknife(method, leave_out=...)` returns a bias-corrected
+estimate, standard error, and confidence interval. `leave_out` has no default.
+For recordings of several trials (at least 3) pass `"trial"`, which leaves out
+one whole trial at a time, so the interval includes the variability between
+trials:
 
 ```python
 >>> from spectral_connectivity import Connectivity, Multitaper
 >>> connectivity = Connectivity.from_transform(
 ...     Multitaper(time_series, sampling_frequency=500, time_halfbandwidth_product=2)
 ... )
->>> result = connectivity.jackknife("magnitude_squared_coherence")
+>>> result = connectivity.jackknife("magnitude_squared_coherence", leave_out="trial")
 >>> result.estimate.shape == result.standard_error.shape
 True
-
-```
-
-When trials may differ from one another, leave out whole trials instead, so the
-interval includes the variability between trials:
-
-```python
->>> by_trial = connectivity.jackknife("magnitude_squared_coherence", leave_out="trial")
->>> by_trial.n_observations  # one replicate per trial
+>>> result.n_replicates  # one per trial
 20
 
 ```
+
+For a single trial pass `"observation"`, which leaves out one taper at a time.
+Do not use it for several trials that may differ: it treats the tapers of one
+trial as independent draws from one shared spectrum, so its interval is too
+narrow.
+
+```python
+>>> one_trial = Connectivity.from_transform(
+...     Multitaper(time_series[:, :1], sampling_frequency=500, time_halfbandwidth_product=2)
+... )
+>>> by_taper = one_trial.jackknife("magnitude_squared_coherence", leave_out="observation")
+>>> by_taper.n_replicates  # one per taper
+3
+
+```
+
+For an interval on a band value, pass `frequency_bands` to the same call
+with `leave_out="trial"` (see the pitfall above).
 
 For significance, `Connectivity.surrogate_test(method, kind=...)` compares the
 measure with its values on surrogate data. `kind` sets the null hypothesis:

@@ -29,7 +29,10 @@ def test_every_deprecated_spelling_warns_once_at_its_own_line():
     steps = [
         (lambda: Connectivity.from_multitaper(m), ["from_multitaper()"]),
         (lambda: c.coherence_magnitude(), ["Connectivity.coherence_magnitude()"]),
-        (lambda: c.jackknife("coherence_magnitude"), ["jackknife('coherence_magnitude')"]),
+        (
+            lambda: c.jackknife("coherence_magnitude", leave_out="observation"),
+            ["jackknife('coherence_magnitude')"],
+        ),
         (lambda: c.delay(frequencies_of_interest=_BAND), ["delay(frequencies_of_interest"]),
         (lambda: c.group_delay(frequencies_of_interest=_BAND), ["group_delay(frequencies_of"]),
         (lambda: c.phase_slope_index(_BAND), ["phase_slope_index(frequencies_of_interest"]),

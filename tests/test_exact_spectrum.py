@@ -120,7 +120,7 @@ def test_measures_of_the_spectral_matrix_are_unchanged_by_the_flag(coefficients,
 def test_jackknife_refuses_an_exact_spectrum(coefficients):
     connectivity = Connectivity(coefficients, is_exact_spectrum=True)
     with pytest.raises(ValueError, match=r"^jackknife is not defined.*no sampling error"):
-        connectivity.jackknife("magnitude_squared_coherence")
+        connectivity.jackknife("magnitude_squared_coherence", leave_out="observation")
 
 
 def test_auto_shrinkage_refuses_an_exact_spectrum(coefficients):

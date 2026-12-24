@@ -405,7 +405,7 @@ def test_auto_intensity_is_computed_once_per_instance():
         autospec=True,
         side_effect=Connectivity._coherency_influence,
     ) as influence:
-        independent.jackknife("partial_coherence", shrinkage="auto")
+        independent.jackknife("partial_coherence", leave_out="observation", shrinkage="auto")
     assert influence.call_count == 1 + independent.n_observations
 
 

@@ -328,8 +328,12 @@ def test_every_measure_is_that_of_the_kept_observations(missing_data):
                 atol=1e-13,
                 err_msg=f"{measure}, window {window}",
             )
-        jackknifed = quietly(connectivity.jackknife, "pairwise_phase_consistency")
-        alone_jackknifed = quietly(alone.jackknife, "pairwise_phase_consistency")
+        jackknifed = quietly(
+            connectivity.jackknife, "pairwise_phase_consistency", leave_out="observation"
+        )
+        alone_jackknifed = quietly(
+            alone.jackknife, "pairwise_phase_consistency", leave_out="observation"
+        )
         for field in ("bias_corrected", "standard_error"):
             np.testing.assert_allclose(
                 getattr(jackknifed, field)[window],

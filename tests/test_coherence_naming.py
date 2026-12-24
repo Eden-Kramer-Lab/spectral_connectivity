@@ -216,9 +216,9 @@ def test_jackknife_accepts_the_deprecated_name_with_one_warning(connectivity):
     """The old name resolves to the same estimate and the same default interval
     scale (atanh(sqrt(.)) for a squared magnitude), not the identity scale an
     unknown name would get."""
-    canonical = connectivity.jackknife(_NEW)
+    canonical = connectivity.jackknife(_NEW, leave_out="observation")
     with _warns(_JACKKNIFE) as record:
-        deprecated = connectivity.jackknife(_OLD)
+        deprecated = connectivity.jackknife(_OLD, leave_out="observation")
     _assert_one_caller_warning(record, _JACKKNIFE)
     assert deprecated.transformation == canonical.transformation == "fisher_squared"
     for field in ("estimate", "bias_corrected", "standard_error"):

@@ -128,12 +128,12 @@ def test_jackknife_of_power_warns_once_for_its_full_estimate(connectivity):
     it. A ``one_sided`` passed through to ``power`` is honored."""
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
-        connectivity.jackknife("power")
+        connectivity.jackknife("power", leave_out="observation")
     (warning,) = _sidedness_warnings(record)
     assert warning.filename == __file__
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
-        connectivity.jackknife("power", one_sided=True)
+        connectivity.jackknife("power", leave_out="observation", one_sided=True)
     assert _sidedness_warnings(record) == []
 
 
@@ -206,7 +206,7 @@ counts.append(len(shown))
 with warnings.catch_warnings():  # resets what Python's "once" action showed
     pass
 connectivity.power()  # another line
-connectivity.jackknife("power")
+connectivity.jackknife("power", leave_out="observation")
 counts.append(len(shown))
 warnings.simplefilter("always", SidednessWarning)
 connectivity.power()

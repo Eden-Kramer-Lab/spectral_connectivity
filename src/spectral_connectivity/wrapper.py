@@ -19,6 +19,7 @@ from spectral_connectivity._frequency_bands import (
     _decimate_and_reduce_frequencies,
     _nyquist_frequency,
     _reduce_frequency_bands,
+    _requests_two_sided_density,
     _with_frequency_attrs,
 )
 from spectral_connectivity._input_handling import (
@@ -312,7 +313,10 @@ def frequency_band_reduce(
     bands such as ``(4, 8)`` and ``(8, 12)`` both average a bin lying at
     exactly 8 Hz. Phase is treated specially: a
     ``coherence_phase`` result uses a circular mean, while complex-valued
-    measures use their ordinary complex (vector) mean.
+    measures use their ordinary complex (vector) mean. The circular mean
+    describes a band only if the phase varies little across it: a time lag
+    turns the phase with frequency, and where it turns more than a full cycle
+    across the band, the mean can be opposite to the phase at the band's center.
     ``frequency_reduction="integral"``
     integrates a spectral density over ``[low, high]`` and is intentionally
     restricted to ``power`` and ``cross_spectral_density``, where it represents
@@ -328,6 +332,10 @@ def frequency_band_reduce(
     the one-sided convention in which those two bins are not doubled;
     integrating ``power`` over a band that covers every bin therefore
     reproduces the total signal power (Parseval).
+
+    For a confidence interval on a band value, reduce inside the jackknife,
+    ``Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)``,
+    rather than reducing a per-frequency interval.
 
     Parameters
     ----------
@@ -627,11 +635,7 @@ def _check_measure_settings(
         frequency_reduction=frequency_reduction,
     )
     measure_settings = {key: value for key, value in settings.items() if key != "group_labels"}
-    if (
-        "power" in methods
-        and "one_sided" in measure_settings
-        and not _validated_flag("one_sided", measure_settings["one_sided"])
-    ):
+    if "power" in methods and _requests_two_sided_density(measure_settings):
         # Checked for the whole request, so the answer does not depend on
         # where power stands among the methods.
         msg = (
@@ -1507,7 +1511,9 @@ def multitaper_connectivity(
         ``phase_slope_index`` and ``group_delay`` are left as computed over
         ``frequency_range`` (call once per band, with ``frequency_range``, for
         band values). Requesting ``frequency_bands`` or ``frequency_decimation``
-        with only those two measures raises ``ValueError``.
+        with only those two measures raises ``ValueError``. For confidence
+        intervals on band values, use
+        ``Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)``.
     frequency_reduction : {"mean", "integral"}, default="mean"
         Band reduction; ``"integral"`` without ``frequency_bands`` raises
         ``ValueError``. Integration is restricted to ``power`` and
@@ -2174,7 +2180,8 @@ def fourier_connectivity(
         Named bands, both endpoints included, to reduce the frequency axis of
         the frequency-resolved measures into; see :func:`frequency_band_reduce`
         and :func:`multitaper_connectivity` for ``phase_slope_index`` and
-        ``group_delay``.
+        ``group_delay``. For confidence intervals on band values, use
+        ``Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)``.
     frequency_reduction : {"mean", "integral"}, default="mean"
         Within-band reduction used with ``frequency_bands``, which
         ``"integral"`` needs.

@@ -776,6 +776,185 @@ and the same frequency options:
 
 ```
 
+For a confidence interval on a band value, see
+[Intervals for band statistics](#intervals-for-band-statistics).
+
+## Intervals for band statistics
+
+`Connectivity.jackknife` takes the same `frequency_bands` and
+`frequency_reduction`: it reduces the measure of the data and of every
+leave-one-out replicate to the bands, then forms the interval (here on the
+`atanh(sqrt(.))` scale of the band-mean coherence). Leave out whole trials;
+leaving out trials needs at least 3. Here the two signals share a 20 Hz
+rhythm, so they are coherent in the beta band only:
+
+```python
+>>> from spectral_connectivity import Connectivity, Multitaper
+>>> rng = np.random.default_rng(2)
+>>> t = np.arange(500) / 500  # 1 s at 500 Hz
+>>> rhythm = np.sin(2 * np.pi * 20 * t[:, np.newaxis] + rng.uniform(0, 2 * np.pi, 10))
+>>> trials = rng.standard_normal((500, 10, 2)) + rhythm[..., np.newaxis]  # (time, trials, signals)
+>>> multitaper = Multitaper(trials, sampling_frequency=500, time_halfbandwidth_product=3)
+>>> connectivity = Connectivity.from_transform(multitaper)
+>>> result = connectivity.jackknife(
+...     "magnitude_squared_coherence",
+...     leave_out="trial",
+...     frequency_bands={"theta": (4, 8), "beta": (16, 24)},
+...     interval_center="bias_corrected",
+...     keep_replicates=True,
+... )
+>>> result.estimate.shape  # (n_time_windows, n_bands, n_signals, n_signals)
+(1, 2, 2, 2)
+>>> band = list(result.frequency_bands).index  # position of a band on the band axis
+>>> lower, upper = result.confidence_interval
+>>> beta = band("beta")
+>>> print(lower[0, beta, 0, 1].round(2), result.estimate[0, beta, 0, 1].round(2), upper[0, beta, 0, 1].round(2))
+0.61 0.64 0.65
+
+```
+
+`interval_center="bias_corrected"` centers the interval on the jackknife's
+bias-corrected estimate. Use it for band means of coherence, the phase-locking
+value, partial coherence and spectral Granger, which are too high on average
+with few trials: averaging a band shrinks the spread but not that bias, so an
+interval centered on the estimate misses more often the more independent bins
+the band has. At weak coherence it can miss more often than not; the Notes of
+`Connectivity.jackknife` tabulate the coverage. Keep the default center for band
+means of power, phase and imaginary coherence, and at single frequencies.
+
+```python
+>>> for center in ("estimate", "bias_corrected"):
+...     partial = connectivity.jackknife(
+...         "partial_coherence",
+...         leave_out="trial",
+...         frequency_bands={"beta": (16, 24)},
+...         interval_center=center,
+...     )
+...     lower, upper = partial.confidence_interval
+...     print(center, lower[0, 0, 0, 1].round(2), upper[0, 0, 0, 1].round(2))
+estimate 0.61 0.66
+bias_corrected 0.61 0.65
+
+```
+
+The interval is for the measure of the spectrum smoothed over the taper
+bandwidth, so near a narrower peak it can miss the true value, and collecting
+more trials does not help. Trials of very different amplitude make intervals
+for power too narrow; more trials help little there too. The Notes of
+`Connectivity.jackknife` give the measured coverage.
+
+A band interval that excludes 0 is not evidence of coupling, with either
+center: the estimate is above 0 even for unrelated signals, and averaging a
+band narrows the interval around it. To test for coupling, test the band's
+frequencies with `Connectivity.surrogate_test`.
+
+Leaving out one taper at a time is refused for bands. Different tapers'
+coefficients are uncorrelated at one frequency but correlated at frequencies
+within the bandwidth, so the tapers of a band are not independent
+observations and the interval would be too narrow. (Welch segments, which are
+not tapers of the same samples, may be left out one at a time.)
+`phase_slope_index` combines frequencies too, and also refuses leaving out
+tapers when there are at least 3 trials.
+
+```python
+>>> connectivity.jackknife(
+...     "magnitude_squared_coherence",
+...     leave_out="observation",
+...     frequency_bands={"beta": (16, 24)},
+... )
+Traceback (most recent call last):
+...
+ValueError: jackknife(frequency_bands=...) cannot leave out one taper at a time (leave_out='observation' with expectation_type='trials_tapers'): ...
+
+```
+
+For any other statistic of the measure, compute it from the estimate and from
+each of `result.replicates` (one per trial left out, untransformed, kept with
+`keep_replicates=True`) and pass both to `jackknife_confidence_interval`.
+The statistic must change smoothly with the data: a mean, difference, ratio or
+slope. Do not do this for a band's maximum or the frequency of a peak: the
+interval can be far too narrow, or have zero width at the wrong frequency,
+without a warning. Here, how much more coherent the signals are in beta than in
+theta. The default `transformation="identity"` suits a difference: it can be
+negative, so neither the log nor the `atanh` scale of a coherence applies to it.
+
+```python
+>>> from spectral_connectivity.statistics import jackknife_confidence_interval
+>>> result.replicates.shape  # (n_trials, *result.estimate.shape)
+(10, 1, 2, 2, 2)
+>>> theta = band("theta")
+>>> difference = jackknife_confidence_interval(
+...     result.estimate[:, beta] - result.estimate[:, theta],
+...     result.replicates[:, :, beta] - result.replicates[:, :, theta],
+...     interval_center="bias_corrected",
+... )
+>>> low, high = (bound[0, 0, 1] for bound in difference.confidence_interval)
+>>> print(round(float(low), 2), round(float(high), 2))  # excludes 0
+0.6 0.67
+
+```
+
+`result.leave_out_unit` records what each replicate left out (`"trial"`,
+`"taper"` or `"segment"`). Do not average replicates that left out tapers over
+frequencies: the interval comes out too narrow.
+
+Where artifacts drop a trial from some time windows only (otherwise
+`result.replicate_is_valid` is `None`), each replicate still
+holds the measure without that trial in every window, and
+`result.replicate_is_valid` marks the replicates that count in each bin (in a
+window that never had the trial, leaving it out changes nothing). Pass it as
+`replicate_is_valid=` for a statistic of one bin, indexed as the replicates
+are: it has one entry per replicate and bin and length 1 on the measure's other
+axes, so for the band difference above, which drops the band axis, it is
+`result.replicate_is_valid[:, :, 0]`. A statistic that combines windows with
+different trials, such as a difference between two windows, changes when a
+trial either window has is left out, so its mask is the elementwise OR of the
+windows' masks: `valid[:, 0] | valid[:, 1]` for windows 0 and 1 of
+`valid = result.replicate_is_valid`. Do not leave the mask out there: that
+also counts the trials neither window has (ones only a third window kept),
+which leave the statistic unchanged and make its interval too narrow. Check
+that each window has at least 3 trials of its own
+(`valid.sum(axis=0)`), since the OR does not.
+
+To compare two groups of different trials (two conditions, say), do not pair
+their replicates. Jackknife each group on the measure's transformed scale and
+combine the standard errors, with Welch's degrees of freedom:
+
+```python
+>>> import scipy.stats
+>>> def group_coherence(group):  # atanh of the band-mean coherence and its standard error
+...     jackknifed = Connectivity.from_transform(
+...         Multitaper(group, sampling_frequency=500, time_halfbandwidth_product=3)
+...     ).jackknife(
+...         "magnitude_squared_coherence",
+...         leave_out="trial",
+...         frequency_bands={"beta": (16, 24)},
+...         keep_replicates=True,
+...     )
+...     interval = jackknife_confidence_interval(
+...         np.arctanh(np.sqrt(jackknifed.estimate[0, 0, 0, 1])),
+...         np.arctanh(np.sqrt(jackknifed.replicates[:, 0, 0, 0, 1])),
+...     )
+...     return interval.bias_corrected, interval.standard_error**2, group.shape[1]
+>>> a, variance_a, n_a = group_coherence(trials[:, :4])
+>>> b, variance_b, n_b = group_coherence(trials[:, 4:])
+>>> variance = variance_a + variance_b
+>>> df = variance**2 / (variance_a**2 / (n_a - 1) + variance_b**2 / (n_b - 1))
+>>> half_width = scipy.stats.t.ppf(0.975, df) * np.sqrt(variance)
+>>> bool(a - b - half_width < 0 < a - b + half_width)  # the same coherence in both
+True
+
+```
+
+`jackknife_confidence_interval` is given no measure, so it does not move
+bounds into a measure's range as `Connectivity.jackknife` does: with
+`interval_center="bias_corrected"` the method clips its bounds to the
+measure's value range (a Granger interval that falls below 0 becomes
+`[0, 0]`, with a warning: it says nothing about the measure's size). To match it from saved replicates, pass
+`transformation=result.transformation`, `interval_center=result.interval_center`,
+`confidence_level=result.confidence_level` and
+`replicate_is_valid=result.replicate_is_valid`, and clip the bounds the same way.
+
 ## Select a frequency range
 
 `frequency_range=(low, high)` includes both endpoints. With 0.5-second windows
@@ -1254,6 +1433,7 @@ facts needed to interpret it. Settings use one JSON record:
 | `n_observations` | Raw count averaged by the expectation, using the actual retained tapers/segments. Not recorded for an exact spectrum. |
 | `expectation_type` | Axes averaged to form each spectral estimate. |
 | `observations_are_independent`, `time_bins_are_independent` | Recorded independence assumptions, stored as 0/1 for NetCDF. The raw observation count is not an effective independent sample size. `observations_are_independent` is not recorded for an exact spectrum. |
+| `observations_are_time_segments` | 1 when a trial's observations are segments of it in time (`Welch`), 0 for tapers of the same samples, and for coefficients passed to `fourier_connectivity`, which do not say; stored as 0/1. Not recorded for an exact spectrum. |
 | `is_exact_spectrum` | 1 when the coefficients are one factor of an exact cross-spectral matrix rather than samples (`VARSpectrum`): the values are a model's population values, and the result records no observation count or independence. 0 otherwise. |
 | `backend` | `cpu` or `gpu`, reflecting the imported backend. |
 | `transform_parameters_json` | Remaining settings in `estimator` and `execution` records; optional settings use JSON `null`. |

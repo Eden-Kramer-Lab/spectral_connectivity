@@ -408,13 +408,16 @@ transform and observation attributes, the estimator's qualified bandwidth, and
 one `transform_parameters_json` record of the settings. See the
 [result-schema reference and migration examples](docs/cookbook.md#result-schema-and-transform-bandwidth).
 
-For uncertainty, `Connectivity.jackknife(method)` recomputes a real-valued
-measure, leaving out one trial/taper observation at a time
-(`leave_out="trial"` leaves out whole trials instead, which includes the
-variability between trials). It returns a
+For uncertainty, `Connectivity.jackknife(method, leave_out="trial")` recomputes
+a real-valued measure, leaving out one whole trial at a time, so the interval
+includes the variability between trials. (For a single trial,
+`leave_out="observation"` leaves out one taper at a time.) It returns a
 bias-corrected estimate, standard error, and confidence interval, and applies
 a variance-stabilizing transformation automatically: log for power,
 `atanh(sqrt(.))` for magnitude-squared coherence, and circular for phase.
+For a band value, `jackknife(method, leave_out="trial", frequency_bands=...)`
+reduces every replicate to the bands first (see the
+[recipe](docs/cookbook.md#intervals-for-band-statistics)).
 
 For significance, `Connectivity.surrogate_test(method, kind=...)` compares a
 measure with its values on surrogate data: trials shuffled between signals,

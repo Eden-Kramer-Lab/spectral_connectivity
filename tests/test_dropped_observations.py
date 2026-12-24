@@ -247,13 +247,17 @@ def test_jackknife_leaves_out_only_kept_observations(dropped_trials, method):
     dropped trial is no replicate there, and the degrees of freedom count the
     kept trials and tapers."""
     coefficients, valid, weights = dropped_trials
-    masked = Connectivity(coefficients, observation_weights=weights).jackknife(method)
+    masked = Connectivity(coefficients, observation_weights=weights).jackknife(
+        method, leave_out="observation"
+    )
     n_tapers = coefficients.shape[2]
     expected_counts = valid.sum(axis=1) * n_tapers
-    np.testing.assert_array_equal(np.ravel(masked.n_observations), expected_counts)
+    np.testing.assert_array_equal(np.ravel(masked.n_replicates), expected_counts)
     for window in range(coefficients.shape[0]):
-        kept = Connectivity(coefficients[[window]][:, valid[window]]).jackknife(method)
-        assert kept.n_observations == expected_counts[window]
+        kept = Connectivity(coefficients[[window]][:, valid[window]]).jackknife(
+            method, leave_out="observation"
+        )
+        assert kept.n_replicates == expected_counts[window]
         for field in ("estimate", "bias_corrected", "standard_error"):
             np.testing.assert_allclose(
                 getattr(masked, field)[window],
@@ -282,13 +286,13 @@ def test_trial_jackknife_leaves_out_only_kept_trials(dropped_trials, method):
         method, leave_out="trial"
     )
     expected_counts = valid.sum(axis=1)
-    np.testing.assert_array_equal(np.ravel(masked.n_observations), expected_counts)
+    np.testing.assert_array_equal(np.ravel(masked.n_replicates), expected_counts)
     for window in range(coefficients.shape[0]):
         kept = Connectivity(
             coefficients[[window]][:, valid[window]],
             observation_weights=weights[[window]][:, valid[window]],
         ).jackknife(method, leave_out="trial")
-        assert kept.n_observations == expected_counts[window]
+        assert kept.n_replicates == expected_counts[window]
         for field in ("estimate", "bias_corrected", "standard_error"):
             np.testing.assert_allclose(
                 getattr(masked, field)[window],
@@ -320,11 +324,11 @@ def test_jackknife_skips_a_unit_dropped_everywhere():
     weights[:, 0] = 0  # trial 0 is dropped in every window
     masked = Connectivity(coefficients, observation_weights=weights)
     kept = Connectivity(coefficients[:, 1:])
-    result = masked.jackknife("magnitude_squared_coherence")
-    assert result.n_observations == 4
+    result = masked.jackknife("magnitude_squared_coherence", leave_out="observation")
+    assert result.n_replicates == 4
     np.testing.assert_allclose(
         result.standard_error,
-        kept.jackknife("magnitude_squared_coherence").standard_error,
+        kept.jackknife("magnitude_squared_coherence", leave_out="observation").standard_error,
         rtol=1e-10,
     )
 
@@ -335,8 +339,8 @@ def test_jackknife_is_nan_in_a_bin_of_too_few_observations():
     weights = np.ones((*coefficients.shape[:-1], 1))
     weights[1, 2:] = 0  # window 1 keeps two trials
     connectivity = Connectivity(coefficients, observation_weights=weights)
-    with pytest.warns(UserWarning, match="fewer than 3 observations in 1 of 2 bins"):
-        result = connectivity.jackknife("magnitude_squared_coherence")
+    with pytest.warns(UserWarning, match="fewer than 3 trials in 1 of 2 bins"):
+        result = connectivity.jackknife("magnitude_squared_coherence", leave_out="observation")
     assert np.isnan(result.standard_error[1]).all()
     assert np.isfinite(result.standard_error[0, :, 0, 1]).all()
 
@@ -348,7 +352,7 @@ def test_jackknife_refuses_weights_that_drop_a_unit_at_some_frequencies():
     weights[0, 0, 0, :3] = 0  # trial 0 is dropped at three frequencies only
     connectivity = Connectivity(coefficients, observation_weights=weights)
     with pytest.raises(ValueError, match="at some frequencies only"):
-        connectivity.jackknife("magnitude_squared_coherence")
+        connectivity.jackknife("magnitude_squared_coherence", leave_out="observation")
 
 
 @pytest.mark.parametrize(

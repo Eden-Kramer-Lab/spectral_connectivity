@@ -68,7 +68,8 @@ The migration guide for code written against 2.x is
   (weighted) phase lag index, pairwise phase consistency, the zero-coherence
   test of `delay` and `group_delay`, and `jackknife` use each bin's count. A
   bin keeping fewer than two observations is NaN in the debiased measures,
-  and one keeping fewer than three in the jackknife, with a warning.
+  and one keeping fewer than three has no jackknife interval, with a warning;
+  one keeping none is NaN without one.
 - A boxcar `MorletWavelet(edge_mode="nan")` with an expectation that pools
   time now works with the debiased phase-lag measures, pairwise phase
   consistency, and `delay`/`group_delay`, counting each frequency's valid
@@ -171,12 +172,47 @@ The migration guide for code written against 2.x is
   `True`; it is `False` for coefficients passed directly unless stated (and
   after reassigning coefficients with another number of windows), so their
   trials are the units.
-- `Connectivity.jackknife(method, leave_out="trial")` leaves out whole trials
-  (all their tapers) instead of single trial-taper observations, so the
-  interval includes the variability between trials; the default interval is
-  too narrow when coupling varies across trials. It needs an expectation that
-  averages trials and at least 3 trials, and is allowed when the tapers within
-  a trial are correlated. The default (`"observation"`) is unchanged.
+- `Connectivity.jackknife(method, leave_out=...)`: a bias-corrected estimate,
+  standard error and confidence interval for a real-valued measure, from the
+  measure recomputed without each trial or observation in turn, returned as a
+  `JackknifeResult`. `leave_out` has no default. `"trial"`, for recordings of
+  at least 3 trials, leaves out whole trials, so the interval includes the
+  variability between trials. `"observation"`, for a single trial, leaves out
+  one taper (or `Welch` segment) of one trial; its interval is too narrow when
+  coupling varies across trials. `jackknife_confidence_interval` forms the
+  same interval from replicates of your own.
+  - `frequency_bands={name: (low, high)}` and `frequency_reduction` give
+    intervals for band means and band power, reduced as `frequency_band_reduce`
+    reduces them. Tapers of the same samples may not be left out: they are
+    correlated across nearby frequencies, and in simulation a nominal 95%
+    interval then covered about 40-83% of band means. For the same reason
+    `phase_slope_index` refuses it when there are at least 3 trials to leave
+    out instead. A band mean of `coherence_phase` whose bins' phases are spread
+    around the circle (a lag that turns the phase a full cycle across the band)
+    warns. Integrals that may reach the Nyquist bin of one-sided coefficients
+    passed directly, and `delay` with a `frequency_resolution` wider than its
+    bin spacing, are refused.
+  - `interval_center="bias_corrected"` centers the interval on the jackknife's
+    bias-corrected estimate, for band means of coherence, phase-locking value,
+    partial coherence and spectral Granger. Averaging a band shrinks the spread
+    but not the bias, so the default center covers less the more independent
+    bins a band has: for a magnitude-squared coherence of 0.07 over 20-50 Hz
+    with 5 trials, 85% with 1 s windows and 44-47% with 5 s ones, against
+    91-93%.
+  - `keep_replicates=True` returns the leave-one-out `replicates`, for an
+    interval on any other statistic through `jackknife_confidence_interval`,
+    and `replicate_is_valid` marks the ones that count in each bin where
+    artifacts drop trials from some time windows.
+  - No interval is a test for coupling. The intervals are for the spectrum
+    smoothed over the taper bandwidth, and are too narrow for power when
+    trials differ strongly in amplitude, for maxima, and for the frequency of a
+    peak. The Notes of the docstring give the measured coverage.
+- `observations_are_time_segments`, an optional `SpectralTransform` attribute
+  and a keyword-only `Connectivity` argument and property: whether a trial's
+  observations are segments of it in time (`Welch` sets it) rather than tapers
+  of the same samples, which `jackknife` with `frequency_bands` needs to know.
+  Labeled results record it. Reassigning `fourier_coefficients` resets it to
+  `False`, with a warning if it was `True`.
 - `Multitaper(line_frequencies=[60, 120])` removes line noise and other
   sinusoidal lines (stimulation artifacts) before the coefficients are
   computed, so every measure uses the cleaned data; the wrappers take it in
@@ -370,9 +406,8 @@ The migration guide for code written against 2.x is
   spatial filters, patterns, or global-coherence vectors are rejected, since
   their sign and phase are arbitrary per frequency; reduce the score variable
   instead.
-- `Connectivity.jackknife` and `jackknife_confidence_interval` provide
-  leave-one-trial/taper bias correction, standard errors, and confidence
-  intervals with automatic variance-stabilizing transformations: log for power,
+- `Connectivity.jackknife` and `jackknife_confidence_interval` form their
+  intervals on a variance-stabilizing scale: log for power,
   `atanh(sqrt(.))` for magnitude-squared coherence (`transformation=
   "fisher_squared"`), and circular for phase.
 - Measures that a single observation fixes whatever the data warn there:
@@ -736,7 +771,7 @@ The migration guide for code written against 2.x is
   yield a wrong canonical phase only when two lie within about `2 * pi / 74` of
   each other.
 - `Connectivity.jackknife` and `jackknife_confidence_interval` use a Student t
-  critical value with `n_observations - 1` degrees of freedom (Thomson & Chave
+  critical value with `n_replicates - 1` degrees of freedom (Thomson & Chave
   1991), not the normal quantile, which under-covers at small `n` (Monte Carlo
   coverage of a Gaussian mean at five observations: 0.95, against 0.88).
   `"auto"` selects `fisher_squared` for `partial_coherence` and `fisher` for
@@ -987,6 +1022,14 @@ Entries marked *Unreleased* fix defects that existed only in development
 builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 2.x is affected by them.
 
+- *Unreleased:* band integrals end the last bin's cell at the Nyquist
+  frequency, where that is known. Where the bin before the last one had been
+  removed, the cell reached past it: a flat density of 1 on bins 0, 1, 2 and 4
+  Hz with a Nyquist frequency of 4.5 Hz integrated to 5.5 instead of 5.
+- *Unreleased:* the jackknife's whole-circle and saturated-coherence
+  (Fisher boundary) warnings point at the caller's line, not at the package's
+  internals. They did from `jackknife_confidence_interval`, but from
+  `Connectivity.jackknife` they pointed into `connectivity.py`.
 - *Unreleased:* `Connectivity.jackknife` of a measure defined on a
   `Connectivity` subclass failed with `AttributeError` after computing the
   estimate (the replicates were rebuilt as plain `Connectivity`), and a

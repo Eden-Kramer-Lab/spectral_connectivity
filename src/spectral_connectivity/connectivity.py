@@ -1,17 +1,18 @@
 """Compute metrics for relating signals in the frequency domain."""
 
 import contextlib
+import functools
 import inspect
 import math
 import re
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cached_property, wraps
 from itertools import combinations
 from logging import getLogger
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
 
 import numpy as np
 from numpy.typing import DTypeLike, NDArray
@@ -54,16 +55,20 @@ from spectral_connectivity.minimum_phase_decomposition import (
     NONCONVERGENCE_WARNING_START,
 )
 from spectral_connectivity.statistics import (
+    _MIN_JACKKNIFE_REPLICATES,
     JackknifeResult,
     SurrogateTestResult,
+    _identity,
+    _jackknife_interval,
     _normalized_axes,
     _surrogate_statistic,
     _SurrogateTally,
     _validate_alpha,
     _validate_confidence_level,
+    _validate_interval_center,
+    _validate_jackknife_transformation,
     adjust_for_multiple_comparisons,
     coherence_significance_p_value,
-    jackknife_confidence_interval,
 )
 from spectral_connectivity.transforms import VARSpectrum, _var_settings_by_keyword
 from spectral_connectivity.utils import (
@@ -82,6 +87,7 @@ from spectral_connectivity.utils import (
 )
 
 if TYPE_CHECKING:
+    from spectral_connectivity._frequency_bands import _BandReducer
     from spectral_connectivity.transforms import SpectralTransform
 
 logger = getLogger(__name__)
@@ -215,6 +221,13 @@ _RANK_ONE_CANONICAL_CONSEQUENCE = (
 # Measures whose values are magnitudes in [0, 1], so their Fisher (atanh)
 # jackknife interval is clamped at 0 on the way back.
 _NONNEGATIVE_MAGNITUDE_MEASURES = frozenset({"phase_locking_value", "imaginary_coherence"})
+
+# The mean resultant length of a band's phases below which jackknife warns that
+# their circular mean does not describe them. A phase linear in frequency that
+# turns c cycles across the band has abs(sinc(c)): 0.64 at half a cycle and at
+# most 0.22 from one cycle up, where the mean can be opposite to the phase at
+# the band's center.
+_MIN_BAND_PHASE_CONCENTRATION = 0.3
 
 EXPECTATION_AXES = {
     "time": (0,),
@@ -529,6 +542,29 @@ def _exact_spectrum_refusal_message(method: str, reason: _ExactSpectrumRefusal) 
         "phase_slope_index, and the spectral Granger and transfer-function "
         f"families), or {_SIMULATE_INSTEAD}."
     )
+
+
+class _LeaveOutUnits(NamedTuple):
+    """What one replicate of ``Connectivity.jackknife`` leaves out.
+
+    ``kind`` is ``"trial"`` (a whole trial: ``leave_out="trial"``,
+    ``expectation_type="trials"``, or one taper per trial), ``"taper"`` (one
+    taper of a trial's window, which tapers of the same samples share), or
+    ``"segment"`` (one segment of a trial in time,
+    ``observations_are_time_segments``). Each replicate leaves out one index
+    of ``axis`` of the coefficients, after the trial and taper axes are
+    flattened into axis 1 when ``flatten``; there are ``n_units`` of them.
+    """
+
+    kind: Literal["trial", "taper", "segment"]
+    axis: int
+    n_units: int
+    flatten: bool
+
+    @property
+    def noun(self) -> str:
+        """The units in the plural, for messages."""
+        return {"trial": "trials", "taper": "observations", "segment": "segments"}[self.kind]
 
 
 def _refused_for_exact_spectrum(
@@ -920,6 +956,15 @@ def _nearest_bin_gap(grid: NDArray[np.float64]) -> NDArray[np.float64]:
     return gap
 
 
+def _on_bound_allowance(gap: Any, values: Any, bound: Any) -> Any:
+    """How far a frequency may be from ``bound`` and still lie on it.
+
+    A millionth of the ``gap`` to the nearest bin, plus the rounding of the
+    ``values`` and of the bound in their stored precision.
+    """
+    return _GRID_SPACING_RTOL * gap + 2 * _last_place(values) + 2 * _last_place(bound)
+
+
 def _bins_on_bounds(values: NDArray[Any], bounds: Sequence[Any]) -> list[NDArray[np.bool_]]:
     """Which frequency bins lie on each bound, by the rule of :func:`_frequency_interval_mask`.
 
@@ -936,9 +981,9 @@ def _bins_on_bounds(values: NDArray[Any], bounds: Sequence[Any]) -> list[NDArray
         One mask per bound.
     """
     grid = values.astype(np.float64)
-    grid_allowance = _GRID_SPACING_RTOL * _nearest_bin_gap(grid) + 2 * _last_place(values)
+    gap = _nearest_bin_gap(grid)
     return [
-        np.abs(grid - float(bound)) <= grid_allowance + 2 * _last_place(bound)
+        np.abs(grid - float(bound)) <= _on_bound_allowance(gap, values, bound)
         for bound in bounds
     ]
 
@@ -1242,6 +1287,20 @@ class Connectivity:
         coefficients. The default assumes that coefficients passed directly
         may come from overlapping windows; pass ``True`` for ones that do
         not. It changes no measure.
+    observations_are_time_segments : bool, default=False
+        Keyword-only. Whether each trial's observations (the taper axis) are
+        segments of it in time, as ``Welch``'s are, rather than tapers of the
+        same samples, which :meth:`from_transform` reads from the transform.
+        Different tapers' coefficients are correlated across nearby
+        frequencies and segments' are not, so :meth:`jackknife` with
+        ``frequency_bands`` leaves out one observation at a time only when
+        this is ``True``. The default takes them as tapers. Pass
+        ``observations_are_independent=False`` too for overlapping segments
+        that are correlated: leaving them out one at a time gives too narrow
+        an interval. Hann-windowed segments (``Welch``'s) may overlap by up to
+        half; segments with a flat (boxcar) window should not overlap (in
+        simulation a 95% interval covered 90% at an overlap of a quarter and
+        85% at a half).
     half_bandwidth : float, optional
         Half-width of the transform's spectral smoothing, in the units of
         ``frequencies`` (``frequency_resolution / 2`` for ``Multitaper``,
@@ -1434,6 +1493,7 @@ class Connectivity:
         observations_are_independent: bool = True,
         time_bins_are_independent: bool = True,
         time_bins_are_disjoint: bool = False,
+        observations_are_time_segments: bool = False,
         half_bandwidth: float | None = None,
         is_exact_spectrum: bool = False,
         _adopt_fourier_coefficients: bool = False,
@@ -1477,6 +1537,12 @@ class Connectivity:
         self._half_bandwidth = (
             None if half_bandwidth is None else _validated_half_bandwidth(half_bandwidth)
         )
+        self._observations_are_time_segments = _validated_flag(
+            "observations_are_time_segments", observations_are_time_segments
+        )
+        # Known only from a transform that records its sampling rate (see
+        # _from_transform); coefficients passed directly state none.
+        self._nyquist_frequency: float | None = None
         # Fill documented defaults when coordinates are omitted: normalized
         # (sampling-frequency-1) FFT frequencies and integer time-window indices.
         # Otherwise coordinate-dependent methods (delay, group_delay,
@@ -1748,19 +1814,28 @@ class Connectivity:
         weights_stale = observation_weights is not None and (
             tuple(observation_weights.shape) != expected_weight_shape
         )
+        # Nothing says newly assigned coefficients are segments of each trial
+        # in time, whatever their shape: as many tapers of one window have the
+        # shape of the segments. (At construction the flag is set afterwards.)
+        segments_stale = getattr(self, "_observations_are_time_segments", False)
+        if segments_stale:
+            self._observations_are_time_segments = False
         if frequencies_stale or time_stale or weights_stale:
             warnings.warn(
                 "Reassigning fourier_coefficients changed the FFT/time geometry; "
                 "incompatible frequency/time coordinates, observation weights, "
-                "half_bandwidth and time_bins_are_disjoint were reset to defaults or "
+                "half_bandwidth, time_bins_are_disjoint and "
+                "observations_are_time_segments were reset to defaults or "
                 "cleared. Construct a new Connectivity "
                 "if you need specific coordinates or weights for the new data.",
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
             )
             if frequencies_stale:
-                # A half bandwidth is in the units of the discarded coordinate.
+                # A half bandwidth is in the units of the discarded coordinate,
+                # and so is the Nyquist frequency.
                 self._half_bandwidth = None
+                self._nyquist_frequency = None
                 self._frequencies = xp.fft.fftfreq(n_fft_samples)
                 self._frequencies_are_default = True
             if time_stale:
@@ -1769,6 +1844,16 @@ class Connectivity:
                 self._time_bins_are_disjoint = False
             if weights_stale:
                 self._observation_weights = None
+        elif segments_stale:
+            warnings.warn(
+                "Reassigning fourier_coefficients reset observations_are_time_segments "
+                "to False: nothing says the new observations are segments of each "
+                "trial in time, as the ones they replace were, and not tapers of the "
+                "same samples. If they are, construct a new Connectivity with "
+                "observations_are_time_segments=True.",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
         # As at construction, which sets these attributes after this setter.
         if (
             getattr(self, "_frequencies_are_default", False)
@@ -2061,6 +2146,9 @@ class Connectivity:
         if half_bandwidth is not None:
             half_bandwidth = _validated_half_bandwidth(half_bandwidth)
         time_bins_are_disjoint = _transform_flag(transform, "time_bins_are_disjoint", False)
+        observations_are_time_segments = _transform_flag(
+            transform, "observations_are_time_segments", False
+        )
         init_kwargs["fourier_coefficients"] = transform.fft()
         init_kwargs["time"] = transform.time
         init_kwargs["frequencies"] = transform.frequencies
@@ -2098,6 +2186,14 @@ class Connectivity:
         connectivity._sidedness_is_declared |= is_declared
         connectivity._half_bandwidth = half_bandwidth
         connectivity._time_bins_are_disjoint = time_bins_are_disjoint
+        connectivity._observations_are_time_segments = observations_are_time_segments
+        # The Nyquist frequency this package's transforms record, as the
+        # wrappers read it for a labeled result's band integrals.
+        provenance_metadata = getattr(transform, "_provenance_metadata", None)
+        if provenance_metadata is not None:
+            nyquist_frequency = provenance_metadata().get("nyquist_frequency")
+            if nyquist_frequency is not None:
+                connectivity._nyquist_frequency = float(nyquist_frequency)
         return connectivity
 
     @contextlib.contextmanager
@@ -3066,6 +3162,27 @@ class Connectivity:
         return self._observations_are_independent
 
     @property
+    def observations_are_time_segments(self) -> bool:
+        """Whether each trial's observations are segments of it in time.
+
+        :meth:`from_transform` reads it from the transform (``True`` for
+        :class:`~spectral_connectivity.transforms.Welch`, whose observations
+        are successive segments; ``False`` for tapers of the same samples, as
+        :class:`~spectral_connectivity.transforms.Multitaper`'s are), and it
+        is a keyword of the constructor for coefficients passed directly
+        (``False`` unless passed). :meth:`jackknife` with ``frequency_bands``
+        leaves out one observation at a time only when it is ``True``.
+
+        Reassigning :attr:`fourier_coefficients` resets it to ``False``, with a
+        warning if it was ``True``: nothing says the new coefficients are
+        segments, whatever their shape. Construct a new ``Connectivity`` with
+        ``observations_are_time_segments=True`` if they are.
+
+        .. versionadded:: 3.0
+        """
+        return self._observations_are_time_segments
+
+    @property
     def half_bandwidth(self) -> float | None:
         """Half-width of the transform's spectral smoothing, or ``None`` if unknown.
 
@@ -3217,24 +3334,349 @@ class Connectivity:
         )
         raise ValueError(msg)
 
+    def _leave_out_units(self, leave_out: str) -> _LeaveOutUnits:
+        """The units ``jackknife(leave_out=...)`` leaves out, one per replicate."""
+        n_trials, n_tapers = self._fourier_coefficients.shape[1:3]
+        if leave_out == "trial" or self.expectation_type == "trials":
+            return _LeaveOutUnits("trial", axis=1, n_units=n_trials, flatten=False)
+        kind: Literal["taper", "segment"] = (
+            "segment" if self._observations_are_time_segments else "taper"
+        )
+        if self.expectation_type == "tapers":
+            return _LeaveOutUnits(kind, axis=2, n_units=n_tapers, flatten=False)
+        # trials_tapers: one trial-taper observation, the two axes flattened.
+        return _LeaveOutUnits(
+            "trial" if n_tapers == 1 else kind,
+            axis=1,
+            n_units=n_trials * n_tapers,
+            flatten=True,
+        )
+
+    def _leave_out_problem(
+        self, units: _LeaveOutUnits, over_frequencies: str | None
+    ) -> Literal["correlated", "bands", "count"] | None:
+        """Why leaving out ``units`` one at a time gives no valid interval.
+
+        ``"correlated"``: they are not independent at one frequency (a part of
+        a trial, with ``observations_are_independent`` False); ``"bands"``:
+        for a statistic over frequencies, they are tapers of the same samples,
+        correlated across nearby frequencies; ``"count"``: fewer than 3.
+        ``None`` when the interval is valid. ``over_frequencies`` is the
+        argument of ``jackknife`` that combines frequencies, as the message
+        shows it, or ``None``.
+        """
+        if units.kind != "trial" and not self._observations_are_independent:
+            return "correlated"
+        if over_frequencies is not None and units.kind == "taper":
+            return "bands"
+        if units.n_units < _MIN_JACKKNIFE_REPLICATES:
+            return "count"
+        return None
+
+    def _leave_out_message(
+        self,
+        problem: Literal["correlated", "bands", "count"],
+        units: _LeaveOutUnits,
+        leave_out: str,
+        over_frequencies: str | None,
+        n_valid: int | None = None,
+    ) -> str:
+        """The refusal for ``problem`` (see :meth:`_leave_out_problem`).
+
+        ``n_valid`` is the count of units observation weights keep in some
+        bin, when that is what is too low.
+        """
+        n_trials = self._fourier_coefficients.shape[1]
+        expectation_type = self.expectation_type
+        segments_advice = (
+            "If the observations are segments of each trial in time instead "
+            "(Welch), build with Connectivity.from_transform(Welch(...)), or pass "
+            "observations_are_time_segments=True to Connectivity, to leave out "
+            "one segment at a time. Segments that overlap by more than half with "
+            "a Hann window, or at all with a flat one, are correlated: pass "
+            "observations_are_independent=False too, and leave out trials."
+        )
+
+        def no_band_jackknife(n_tapers_left_out: int) -> str:
+            text = (
+                "A band statistic of tapers of the same samples has no valid "
+                "jackknife with fewer than 3 trials: collect at least 3 trials"
+            )
+            if n_tapers_left_out < _MIN_JACKKNIFE_REPLICATES:
+                return text + "."
+            return text + (
+                ", or jackknife each frequency (leave_out='observation', without "
+                "frequency_bands), and do not average those intervals or their "
+                "replicates over a band."
+            )
+
+        if problem == "correlated":
+            msg = (
+                f"jackknife with expectation_type={expectation_type!r} leaves out "
+                f"one {'segment' if units.kind == 'segment' else 'taper observation'} "
+                "at a time, but this transform's observations are correlated "
+                "(observations_are_independent is False: a MorletWavelet smoothing "
+                "neighborhood, or Welch segments overlapping by more than half), so "
+                "leave-one-out intervals over them are invalid. For an interval on "
+                "the same averaged measure, "
+            )
+            if expectation_type == "trials_tapers" and n_trials >= _MIN_JACKKNIFE_REPLICATES:
+                msg += (
+                    "pass leave_out='trial', which leaves out whole trials and is "
+                    "valid with correlated tapers, or "
+                )
+            # A statistic over frequencies may not leave out a Multitaper's tapers.
+            multitaper = "a Multitaper transform, " if over_frequencies is None else ""
+            return msg + (
+                "recompute the transform with independent observations: Welch "
+                f"with segment_overlap <= 0.5, {multitaper}or "
+                "MorletWavelet without smoothing_time on at least 3 trials (the "
+                "trials are then the observations, and there is no time "
+                "smoothing). expectation_type='trials' keeps the correlated axis "
+                "as an output dimension instead of averaging it, so it measures "
+                "something else."
+            )
+        if problem == "bands":
+            msg = (
+                f"jackknife({over_frequencies}) cannot leave out one taper at a "
+                "time (leave_out='observation' with "
+                f"expectation_type={expectation_type!r}): a taper's Fourier "
+                "coefficients are correlated with the other tapers' across the "
+                "frequencies being combined, so the replicates are not independent "
+                "and the interval can be too narrow (see the Notes of "
+                "Connectivity.jackknife). "
+            )
+            if n_trials < _MIN_JACKKNIFE_REPLICATES:
+                return msg + (
+                    "Leaving out whole trials (leave_out='trial') needs at least 3, "
+                    f"and these data have {n_trials}. {no_band_jackknife(units.n_units)} "
+                    f"{segments_advice}"
+                )
+            how = (
+                "Pass leave_out='trial'"
+                if expectation_type == "trials_tapers"
+                else "Build the Connectivity with expectation_type='trials_tapers' "
+                "(which averages the trials into one estimate; per-trial band "
+                "intervals have no valid jackknife) and pass leave_out='trial'"
+            )
+            return msg + (
+                f"{how} to leave out one whole trial at a time; it needs at least 3 "
+                f"trials, and these data have {n_trials}. {segments_advice}"
+            )
+        got = units.n_units if n_valid is None else f"{n_valid} with nonzero weight in any bin"
+        msg = (
+            f"jackknife(leave_out={leave_out!r}) requires at least "
+            f"{_MIN_JACKKNIFE_REPLICATES} {units.noun}, got {got}"
+        )
+        if units.kind == "trial" and n_valid is None:
+            msg += (
+                ": an interval over n trials has n - 1 degrees of freedom, so 2 "
+                "trials give a critical value near 13 and 1 trial gives none."
+            )
+            alternative = self._leave_out_units("observation")
+            alternative_problem = self._leave_out_problem(alternative, over_frequencies)
+            if alternative_problem is None:
+                return msg + (
+                    f" Pass leave_out='observation' to leave out one "
+                    f"{'segment' if alternative.kind == 'segment' else 'trial-taper observation'} "
+                    "at a time."
+                )
+            if alternative_problem == "bands":
+                return f"{msg} {no_band_jackknife(alternative.n_units)}"
+            return msg + " Collect at least 3 trials for an interval."
+        return msg + (
+            ". With two, each leave-one-out replicate has a single one, which "
+            "forces magnitude-normalized measures to 1 and makes the interval "
+            "degenerate (a zero standard error, or NaN under a "
+            "variance-stabilizing transform such as the coherence default)."
+        )
+
+    def _unit_is_valid(
+        self, observation_weights: BackendArray, unit_axis: int
+    ) -> NDArray[np.bool_]:
+        """Which of ``jackknife``'s units each kept bin has.
+
+        Shape ``(n_units, *kept observation axes)``: a unit counts in a bin if
+        it has a nonzero weight at any frequency there. Leaving out a unit a
+        bin never had removes nothing there, so that replicate does not count
+        in the bin.
+        """
+        positive = observation_weights[..., 0] > 0
+        if self.expectation_type == "trials_tapers":
+            # The unit is a whole trial, kept in a bin if any of its
+            # tapers is.
+            positive = xp.any(positive, axis=2, keepdims=True)
+        present = xp.any(positive, axis=-1)
+        # A frequency keeping only some of a bin's units would need its own
+        # replicates and count; one keeping none is NaN there anyway.
+        if not bool(
+            xp.all(
+                (positive == present[..., xp.newaxis])
+                | ~xp.any(positive, axis=unit_axis, keepdims=True)
+            )
+        ):
+            msg = (
+                "jackknife needs observation_weights that drop the same "
+                "observations at every frequency of a bin (or all of them), as "
+                "Multitaper(artifact_samples=...) and MorletWavelet(edge_mode='nan') "
+                "do; these drop an observation at some frequencies only, which "
+                "would give those frequencies a different count of replicates. "
+                "Compute the interval one frequency at a time, or zero an "
+                "observation's weight at every frequency."
+            )
+            raise ValueError(msg)
+        if self.expectation_type == "trials_tapers":
+            present = present[:, :, 0]
+        return to_numpy(xp.moveaxis(present, unit_axis, 0))
+
+    def _jackknife_band_reducer(
+        self,
+        method: str,
+        frequency_bands: Mapping[str, tuple[float, float]],
+        frequency_reduction: str,
+        method_kwargs: Mapping[str, Any],
+        *,
+        circular: bool | None = None,
+    ) -> "_BandReducer":
+        """Validate ``jackknife``'s band request and return its band reduction.
+
+        Checked before any measure is computed: the bands and the reduction
+        as :func:`frequency_band_reduce` checks them, and the measures it
+        cannot band-reduce. ``delay``'s grid is its ``frequency_range``, as
+        in the wrappers. ``circular`` is :func:`frequency_band_reduce`'s: it
+        says whether a band mean is circular, for a measure whose units do
+        not.
+        """
+        # These modules import this one, so their helpers are imported here.
+        from spectral_connectivity._frequency_bands import (
+            _band_reducer,
+            _delay_bands_message,
+            _frequency_reduced_message,
+            _may_be_fft_bins,
+            _refuse_bands_in_the_last_cell,
+            _requests_two_sided_density,
+        )
+        from spectral_connectivity._measure_registry import (
+            _MEASURE_SPECS,
+            _consumes_frequency_range,
+            _reduces_frequency,
+        )
+
+        spec = _MEASURE_SPECS.get(method)
+        if _reduces_frequency(method):
+            msg = _frequency_reduced_message("frequency_bands", [method])
+            if spec is not None and spec.companions:
+                msg += (
+                    f"; but jackknife does not resample {method} in any case, "
+                    "since it returns several arrays."
+                )
+            else:
+                msg += (
+                    ", in jackknife without frequency_bands, and leave out trials "
+                    "(leave_out='trial') if there are at least 3."
+                )
+            raise ValueError(msg)
+        if (
+            frequency_reduction == "integral"
+            # None is power's own default, the one-sided density.
+            and method_kwargs.get("one_sided") is not None
+            and _requests_two_sided_density(method_kwargs)
+        ):
+            msg = (
+                "frequency_reduction='integral' integrates the one-sided power "
+                "density, but one_sided=False makes power return the two-sided "
+                "density at the non-negative frequencies, whose integral is half "
+                "the band power. Pass one_sided=True (or omit it)."
+            )
+            raise ValueError(msg)
+        frequencies = self.frequencies
+        frequency_resolution = method_kwargs.get("frequency_resolution")
+        # delay itself refuses a grid without two bins or a nonpositive
+        # resolution.
+        if method == "delay" and frequency_resolution is not None and len(frequencies) > 1:
+            frequency_spacing = float(frequencies[1] - frequencies[0])
+            if _get_independent_frequency_step(frequency_spacing, frequency_resolution) > 1:
+                raise ValueError(_delay_bands_message(frequency_resolution, frequency_spacing))
+        if _consumes_frequency_range(method):
+            frequencies = frequencies[
+                _select_measure_frequencies(
+                    frequencies,
+                    method_kwargs.get("frequency_range"),
+                    method_kwargs.get("frequencies_of_interest"),
+                ).mask
+            ]
+        is_integral = frequency_reduction == "integral"
+        # The Nyquist bin, whose cell an integral folds, is the last bin of an
+        # even FFT length. Two-sided coefficients give their length. One-sided
+        # coefficients do not, and nothing in them tells an even length's
+        # Nyquist bin from an odd length's last bin (a real signal's
+        # coefficients are real at Nyquist, but can be real anywhere): only a
+        # recorded Nyquist frequency says whether the last bin lies on it.
+        nyquist_frequency = None
+        if is_integral and self._is_one_sided:
+            nyquist_frequency = self._nyquist_frequency
+        elif is_integral and len(self._frequencies) % 2 == 0:
+            nyquist_frequency = float(self.frequencies[-1])
+        reducer = _band_reducer(
+            frequencies,
+            frequency_bands,
+            frequency_reduction=frequency_reduction,
+            measure=method,
+            units=None if spec is None else spec.units,
+            nyquist_frequency=nyquist_frequency,
+            circular=circular,
+        )
+        if (
+            is_integral
+            and self._is_one_sided
+            and self._nyquist_frequency is None
+            and _may_be_fft_bins(self.frequencies)
+        ):
+            # The bands are valid here, on a grid of at least two bins.
+            _refuse_bands_in_the_last_cell(
+                self.frequencies,
+                dict(zip(frequency_bands, reducer.bounds, strict=True)),
+                source="one-sided coefficients record",
+                remedy="Pass the two-sided coefficients (np.fft.fft, with "
+                "frequencies from np.fft.fftfreq)",
+            )
+        return reducer
+
+    def _frequency_axis(self, method: str, ndim: int) -> int | None:
+        """The frequency axis of ``method``'s ``ndim``-dimensional result.
+
+        ``None`` for a registered measure without one (it reduces the bins of
+        its ``frequency_range``); otherwise its axis among the registry's
+        dimensions (see :meth:`_result_dims`), or, for an unregistered
+        measure, the axis after the kept observation axes.
+        """
+        dims = self._result_dims(method, ndim)
+        if dims is None:
+            return len(self._kept_observation_axes)
+        return dims.index("frequency") if "frequency" in dims else None
+
     @_refused_for_exact_spectrum("sampling_error")
     def jackknife(
         self,
         method: str,
         *,
+        leave_out: Literal["observation", "trial"],
         confidence_level: float = 0.95,
         transformation: Literal[
             "auto", "identity", "log", "fisher", "fisher_squared", "circular"
         ] = "auto",
-        leave_out: Literal["observation", "trial"] = "observation",
+        frequency_bands: Mapping[str, tuple[float, float]] | None = None,
+        frequency_reduction: Literal["mean", "integral"] = "mean",
+        keep_replicates: bool = False,
+        interval_center: Literal["estimate", "bias_corrected"] = "estimate",
         **method_kwargs: Any,
     ) -> JackknifeResult:
-        """Estimate uncertainty by leaving out one observation or one trial.
+        """Estimate uncertainty by leaving out one trial or one observation.
 
         The configured expectation must average trials, tapers, or their
-        combination. By default each averaged observation is left out in turn,
-        or each whole trial with ``leave_out="trial"``. The method is
-        recomputed for every leave-one-out sample, so it supports nonlinear
+        combination. ``leave_out`` says what is left out in turn: each whole
+        trial, or each averaged observation (a taper of a trial). The method
+        is recomputed for every leave-one-out sample, so it supports nonlinear
         measures without an analytic variance formula (at a computational cost
         proportional to the number of samples left out).
 
@@ -3246,9 +3688,33 @@ class Connectivity:
             tuple-valued measures are not supported. The deprecated
             ``"coherence_magnitude"`` is accepted with a ``DeprecationWarning``
             through 3.x.
+        leave_out : {"observation", "trial"}
+            What one leave-one-out replicate omits; there is no default. Pass
+            ``"trial"`` for recordings of several trials: it omits one whole
+            trial, all of its tapers together, so the interval includes how
+            much the measure varies from trial to trial. Pass
+            ``"observation"`` for a single trial: it omits one averaged
+            observation (one taper of one trial for ``"trials_tapers"``, or one
+            segment of one trial for ``Welch``). With
+            several trials that differ (in coupling strength, state, or noise
+            level) its interval is too narrow, because it treats the tapers of
+            one trial as independent draws from one shared spectrum.
+
+            ``"trial"`` needs an expectation that averages trials
+            (``"trials_tapers"``, or ``"trials"``, for which the two settings
+            are the same) and at least 3 trials; the interval has
+            ``n_trials - 1`` degrees of freedom, so it is wider when trials
+            are alike and few (see Notes). It assumes the trials are
+            independent, but not the tapers within one, so it is allowed when
+            ``observations_are_independent`` is ``False``.
+
+            A statistic over several frequencies (``frequency_bands``,
+            ``phase_slope_index``, or one computed from
+            ``JackknifeResult.replicates``) should not leave out tapers; see
+            Notes.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
-            is Student t with ``n_observations - 1`` degrees of freedom.
+            is Student t with ``n_replicates - 1`` degrees of freedom.
         transformation : {"auto", "identity", "log", "fisher",
                           "fisher_squared", "circular"}
             Scale on which the interval is formed. ``"auto"`` resolves to:
@@ -3263,27 +3729,67 @@ class Connectivity:
               are clamped at 0, since a magnitude cannot be negative;
             - ``"circular"`` for ``coherence_phase``;
             - ``"identity"`` for every other measure.
-        leave_out : {"observation", "trial"}, default="observation"
-            What one leave-one-out replicate omits. ``"observation"`` omits
-            one averaged observation (a trial-taper eigencoefficient for
-            ``trials_tapers``). ``"trial"`` omits one whole trial (the
-            coefficients' trial axis), all of its tapers together, so the
-            interval has ``n_trials - 1`` degrees of freedom and reflects how
-            much the measure varies from trial to trial.
 
-            Prefer ``"trial"`` for recordings of several trials unless they
-            are known to be alike: when trials differ (in coupling strength,
-            state, or noise level), leaving out one taper at a time treats the
-            tapers of one trial as independent draws from one shared spectrum
-            and gives too narrow an interval. Its cost is a wider interval
-            when trials are alike and few (see Notes). Keep ``"observation"``
-            for a single trial.
+            Passing ``"circular"`` says the values are angles, so with
+            ``frequency_bands`` their band mean is circular too (as it is for
+            ``coherence_phase`` in any case). Pass it for a phase-valued
+            measure of your own subclass: its band mean is otherwise
+            arithmetic.
+        frequency_bands : mapping of str to (float, float), optional
+            Band names and their ``(low, high)`` bounds in the units of
+            :attr:`frequencies`, both endpoints included, as in
+            :func:`~spectral_connectivity.frequency_band_reduce`. The measure
+            of the full data and of every replicate is reduced to these bands
+            before the interval is formed, and ``transformation`` applies to
+            the band value (the log of band power, ``atanh(sqrt(.))`` of the
+            band-mean magnitude-squared coherence). The units left out must
+            not be tapers of the same samples: use ``leave_out="trial"``, an
+            expectation whose observations are trials (``"trials"``, or
+            ``"trials_tapers"`` with one taper per trial), or observations
+            that are segments in time (:attr:`observations_are_time_segments`,
+            recorded by ``Connectivity.from_transform(Welch(...))``, or passed
+            to the constructor). ``delay`` is reduced on the bins of its
+            ``frequency_range``, as in the wrappers, and is refused with a
+            ``frequency_resolution`` wider than its bin spacing, which leaves
+            the bins between the ones it keeps NaN, so that every band of
+            more than one bin would be NaN. It is also NaN at 0 Hz and wherever
+            the coherence is not significant, and so is a band with such a bin.
+            ``None`` (the default) keeps every frequency.
+        frequency_reduction : {"mean", "integral"}, default="mean"
+            How ``frequency_bands`` combine a band's bins, as in
+            :func:`~spectral_connectivity.frequency_band_reduce`: the mean
+            of the measure over the bins in the band (circular for
+            ``coherence_phase``), or for ``power`` only, its integral over the
+            band (band power). ``"integral"`` needs ``frequency_bands``.
 
-            ``"trial"`` needs an expectation that averages trials
-            (``"trials_tapers"``, or ``"trials"``, for which the two settings
-            are the same) and at least 3 trials. It assumes the trials are
-            independent, but not the tapers within one, so it is allowed when
-            ``observations_are_independent`` is ``False``.
+            Band power counts the bins at 0 Hz and the Nyquist frequency once
+            and every other bin twice, and one-sided coefficients do not say
+            whether their last bin is the Nyquist bin. Unless they come from a
+            transform of this package, an integral over a band that goes above
+            the midpoint of their last two bins is therefore refused: end the
+            band there, or pass two-sided coefficients. (Bins that cannot be an
+            FFT's, such as a wavelet transform's log-spaced frequencies, are
+            integrated.)
+        keep_replicates : bool, default=False
+            Return the leave-one-out replicates as ``JackknifeResult.replicates``,
+            for an interval on another statistic of the measure through
+            :func:`~spectral_connectivity.statistics.jackknife_confidence_interval`
+            (a mean, difference, ratio or slope, not a maximum or the frequency
+            of a peak; see Notes). They take ``n_replicates`` times the memory
+            of the estimate, so they are dropped unless asked for. Where
+            observation weights drop a unit from some bins, pass
+            ``JackknifeResult.replicate_is_valid`` along with them (see Notes).
+        interval_center : {"estimate", "bias_corrected"}, default="estimate"
+            Where the interval is centered, on the transformed scale: on the
+            estimate, or on the jackknife's bias-corrected estimate (the
+            ``bias_corrected`` field), with the same half-width. Coherence,
+            the phase-locking value, partial coherence and spectral Granger
+            are too high on average with few trials, and ``"bias_corrected"``
+            shifts the interval by the jackknife's estimate of that error. Use
+            it for band means of those measures; keep the default at single
+            frequencies and for band means of power, phase and imaginary
+            coherence (see Notes). Its bounds are clipped into the measure's
+            value range (e.g. ``[0, inf)`` for spectral Granger).
         **method_kwargs
             Keyword arguments forwarded to ``method`` on every replicate.
 
@@ -3292,7 +3798,18 @@ class Connectivity:
         JackknifeResult
             Estimate, bias-corrected estimate, standard error, and confidence
             bounds, each with the measure's own shape (for a pairwise measure
-            ``(n_time, n_nonnegative_frequencies, n_signals, n_signals)``).
+            and the default expectation, ``(n_time,
+            n_nonnegative_frequencies, n_signals, n_signals)``; with
+            ``expectation_type="trials"`` the taper axis follows time). With
+            ``frequency_bands`` the frequency axis is replaced by a band axis,
+            in the mapping's order (``(n_time, n_bands, n_signals,
+            n_signals)`` for the default expectation), and
+            ``JackknifeResult.frequency_bands`` names it
+            (``frequency_reduction`` records the reduction). ``leave_out``
+            records the keyword and ``leave_out_unit`` what one replicate left
+            out (``"trial"``, ``"taper"`` or ``"segment"``), and with
+            ``keep_replicates=True`` ``replicates`` holds the leave-one-out
+            replicates, ``(n_replicates, *estimate.shape)``.
             For directed measures ``[..., i, j]`` is the influence ``i -> j``,
             the same order as the xarray wrapper's ``sel(source=i, target=j)``.
 
@@ -3315,19 +3832,58 @@ class Connectivity:
 
             Also raised if ``leave_out`` is not ``"observation"`` or
             ``"trial"``, or is ``"trial"`` with an expectation that does not
-            average trials or with fewer than 3 trials.
+            average trials; if fewer than 3 units (trials, tapers or segments)
+            would be left out in turn, or no bin keeps 3 of them; if the
+            expectation averages time; if ``observation_weights`` drop an
+            observation at some frequencies of a bin only; for an invalid
+            ``confidence_level``, ``transformation``, ``interval_center`` or
+            ``frequency_reduction``; and for ``"integral"`` without
+            ``frequency_bands``.
+
+            With ``frequency_bands``, before any measure is computed: for a
+            band request :func:`~spectral_connectivity.frequency_band_reduce`
+            refuses, ``"integral"`` with ``one_sided=False``, a measure
+            without a frequency axis (``phase_slope_index``, ``group_delay``),
+            ``delay`` with a ``frequency_resolution`` wider than its bin
+            spacing, an ``"integral"`` band that may reach the Nyquist bin of
+            one-sided coefficients (see ``frequency_reduction``), and leaving
+            out tapers of the same samples (see Notes).
+
+            For ``phase_slope_index`` leaving out tapers when the expectation
+            averages at least 3 trials: pass ``leave_out="trial"``.
+        TypeError
+            If the measure is complex or returns several arrays, or
+            ``keep_replicates`` is not a bool.
+
+        Warns
+        -----
+        UserWarning
+            If the phases of a band's bins are spread around the circle, so
+            that their circular mean does not describe them (see Notes); if
+            bins keep fewer than 3 units; if the measure is undefined (NaN)
+            without one of the units, which makes the interval NaN; if a
+            bias-corrected interval lay wholly outside the measure's range; if
+            the interval of a phase covers the whole circle; if a coherence is
+            saturated at 1; or if a value on the log scale is not positive.
 
         Notes
         -----
         Where zero ``observation_weights`` drop observations (the invalid
         windows of ``Multitaper(artifact_samples=...)``, say), each bin's
         interval is the jackknife of the observations it keeps: leaving out an
-        observation the bin does not have gives no replicate there, and the
-        degrees of freedom are its count of kept observations less one
-        (:attr:`n_valid_observations`; ``JackknifeResult.n_observations`` is
-        then one count per bin). With ``leave_out="trial"`` the units are
-        trials, a trial counting in a bin if any of its tapers is kept there.
-        A bin keeping fewer than 3 is NaN, with a warning.
+        observation the bin does not have removes nothing there, so that
+        replicate does not count in it, and the degrees of freedom are its
+        count of kept observations less one (:attr:`n_valid_observations`;
+        ``JackknifeResult.n_replicates`` is then one count per bin). With
+        ``leave_out="trial"`` the units are trials, a trial counting in a bin
+        if any of its tapers is kept there. In a bin keeping 1 or 2 units the
+        bias-corrected estimate, standard error and bounds are NaN, with a
+        warning; one keeping none is NaN throughout, without one.
+        ``JackknifeResult.replicate_is_valid`` records which replicates count
+        in which bin. The kept ``replicates`` hold the measure without each
+        unit in every bin, so a statistic that combines bins with different
+        units (a difference between two time windows, say) is computed from
+        all of them.
 
         Circular confidence bounds are wrapped to ``(-pi, pi]``, so when the
         interval crosses ``+/-pi`` the lower bound exceeds the upper bound;
@@ -3340,6 +3896,15 @@ class Connectivity:
         recomputed for each reduced taper set), so the interval is an
         approximation in that case.
 
+        The interval is for the value the estimator has on average with these
+        tapers and this window: the measure of the spectrum smoothed over the
+        taper bandwidth, not of the true spectrum. Near a peak narrower than
+        that bandwidth it can miss the true value, more often the more trials
+        there are: at a sharp peak, with 20 trials, a 95% interval held the
+        power of the smoothed spectrum in 95% of simulated datasets and the
+        true power in 63%. ``interval_center="bias_corrected"`` does not
+        remove this smoothing.
+
         The interval describes the size of a measure; it is not a test that
         the measure differs from 0. Monte Carlo coverage of the default
         (``"auto"``) 95% intervals, with independent complex-Gaussian
@@ -3347,7 +3912,8 @@ class Connectivity:
 
         - ``magnitude_squared_coherence`` (``fisher_squared``): 94-95% when the true
           ``|coherency|`` is 0.3-0.8, but at zero true coherence the interval
-          excludes 0 in 11-15% of datasets, and more observations do not help
+          at one frequency excludes 0 in 11-15% of datasets (that of a band
+          mean usually does; see below), and more observations do not help
           (the estimated magnitude's spread shrinks with ``n`` at the same
           rate as its mean). "The interval excludes 0" is therefore not
           evidence of nonzero coherence. Test that with the exact
@@ -3381,6 +3947,110 @@ class Connectivity:
         are alike, the median ``"trial"`` interval is wider by 19-47% with 3
         or 4 trials, 13-20% with 5 and 5-8% with 10, at the same coverage
         (two Monte Carlo runs of 1000-2000 datasets each).
+
+        Trials of very different amplitude make the interval of power too
+        narrow, and more trials help little. With trial amplitudes drawn from
+        a lognormal distribution, 95% intervals leaving out trials covered
+        about 90% for a standard deviation of 0.5 in the log amplitude and
+        73-82% for 1, with 3 to 20 trials. In nearly every miss the interval
+        is too low: a sample without one of the rare large trials has both a
+        low estimate and a small standard error, which
+        ``interval_center="bias_corrected"`` does not repair. Coherence is
+        affected less (85-91%).
+
+        Band statistics: different tapers' coefficients are uncorrelated at
+        one frequency but correlated across the taper bandwidth (for white
+        noise and NW = 3-4, up to 0.4-0.6 between two tapers 1-3 bins apart),
+        so the tapers of one window are not independent observations of a
+        band. In simulation, a 95% interval leaving out one taper at a time
+        covered about 40-83% of band means, which is why ``frequency_bands``
+        refuses it. ``Welch`` segments are not correlated that way and may be
+        left out one at a time.
+
+        Averaging a band shrinks the spread of an estimate but not its bias.
+        An interval centered on a biased estimate therefore misses more often
+        the more independent bins the band has: a wider band or a longer
+        window. With 5 trials, leaving out one at a time, 95% intervals for the
+        mean of magnitude-squared coherence over 20-50 Hz covered:
+
+        ==============  ===========  ==========  ==================
+        True coherence  Window       Default     Bias-corrected
+        ==============  ===========  ==========  ==================
+        0.07            1 s          85%         93%
+        0.07            5 s          44-47%      91-93%
+        0.2             1 s          92%         92%
+        0.2             5 s          80%         93-94%
+        0.6             1 s or 5 s   94-95%      95%
+        ==============  ===========  ==========  ==================
+
+        The misses are nearly all intervals that lie above the value.
+
+        With 10 trials ``interval_center="bias_corrected"`` covered 91-96% of
+        band means of coherence, 87-95% for partial coherence and 94-98% for
+        Granger over several models, pairs and windows, where the default
+        covered as little as 74%, 19% and 5%. For band means of power the two
+        are equal; for those of phase and imaginary coherence the
+        bias-corrected center covered up to 5 points less, and at single
+        frequencies it lowered Granger from 93-100% to 87-97%.
+
+        Do not form a jackknife interval of a band's maximum: it covered
+        46-97% with the default center and 80-94% bias-corrected. Nor of the
+        frequency of a peak, which moves in whole bins: in simulation its
+        interval held the true frequency in 80% of datasets, and in about 20%
+        it had zero width at a wrong one, without a warning. The jackknife
+        needs a statistic that changes smoothly with the data, such as a mean,
+        a difference, a ratio or a slope.
+
+        The band mean of ``coherence_phase`` describes the band only if the
+        phase varies little across it. A time lag turns the phase with
+        frequency (by one cycle over ``1 / lag`` Hz), and where it turns more
+        than a full cycle across the band, the circular mean can be opposite
+        to the phase at the band's center, with a narrow interval. A warning
+        says when a band's phases are spread around the circle (a mean
+        resultant length below 0.3). Use narrower bands, or measure the lag
+        with ``phase_slope_index`` or ``delay``.
+
+        No band interval is a test for coupling, with either center.
+        Averaging a band narrows the interval around an estimate that is
+        above 0 even for unrelated signals. For independent white noise and 10
+        trials, the interval of an 18-bin band mean of magnitude-squared
+        coherence contained 0 in only 6% of datasets, and that of a 40-bin one
+        in none (64% and 38% with ``"bias_corrected"``). Test the band's
+        frequencies instead, with :meth:`surrogate_test` or, for coherence,
+        :func:`~spectral_connectivity.statistics.coherence_significance_p_value`,
+        corrected across them: neither takes a band mean. A bias-corrected
+        interval clipped to a point on the boundary (``[0, 0]`` for spectral
+        Granger, say, with a warning) says nothing about the measure's size.
+
+        ``phase_slope_index`` combines the bins of ``frequency_range`` itself.
+        Its interval covered 94-98% leaving out trials. Leaving out tapers of
+        5 or more trials it covered as little as 82% over wide ranges, so it
+        is refused when there are at least 3 trials; for a single trial,
+        leaving out its tapers covered 91-96%. ``delay`` has not been
+        measured.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from spectral_connectivity import Connectivity, Multitaper
+        >>> rng = np.random.default_rng(0)
+        >>> signals = rng.standard_normal((500, 10, 2))  # (time, trials, signals)
+        >>> signals[..., 1] += 0.5 * signals[..., 0]
+        >>> multitaper = Multitaper(signals, sampling_frequency=500)
+        >>> connectivity = Connectivity.from_transform(multitaper)
+        >>> result = connectivity.jackknife(
+        ...     "magnitude_squared_coherence",
+        ...     leave_out="trial",
+        ...     frequency_bands={"theta": (4, 8), "beta": (13, 30)},
+        ...     interval_center="bias_corrected",  # for band means of coherence
+        ... )
+        >>> result.estimate.shape  # (n_time, n_bands, n_signals, n_signals)
+        (1, 2, 2, 2)
+        >>> list(result.frequency_bands)  # the band axis, in order
+        ['theta', 'beta']
+        >>> lower, upper = result.confidence_interval
+        >>> bool(lower[0, 0, 0, 1] < result.estimate[0, 0, 0, 1] < upper[0, 0, 0, 1])
+        True
         """
         if self.expectation_type not in {"trials", "tapers", "trials_tapers"}:
             msg = (
@@ -3393,104 +4063,76 @@ class Connectivity:
             )
             raise ValueError(msg)
         _validate_confidence_level(confidence_level)
+        if transformation != "auto":
+            _validate_jackknife_transformation(transformation)
+        _validate_interval_center(interval_center)
+        # These modules import this one, so their helpers are imported here.
+        from spectral_connectivity._frequency_bands import _validate_frequency_reduction
+        from spectral_connectivity._measure_registry import (
+            _MEASURE_SPECS,
+            _reduces_frequency,
+        )
+
+        _validate_frequency_reduction(frequency_reduction)
+        if frequency_reduction == "integral" and frequency_bands is None:
+            msg = (
+                "frequency_reduction='integral' integrates power over frequency "
+                "bands, but frequency_bands is None. Pass "
+                "frequency_bands={name: (low, high)}, or omit frequency_reduction "
+                "for an interval at each frequency."
+            )
+            raise ValueError(msg)
+        keep_replicates = _validated_flag("keep_replicates", keep_replicates)
         if leave_out not in ("observation", "trial"):
             msg = f"leave_out must be 'observation' or 'trial'; got {leave_out!r}."
             raise ValueError(msg)
+        over_frequencies = None if frequency_bands is None else "frequency_bands=..."
         if leave_out == "trial" and self.expectation_type == "tapers":
             msg = (
                 "jackknife(leave_out='trial') leaves out one trial at a time, but "
                 "expectation_type='tapers' does not average trials (each trial is "
                 "its own output). Build the Connectivity with "
                 "expectation_type='trials_tapers' to average trials and leave one "
-                "out, or keep leave_out='observation' to leave out one taper."
+                "out"
             )
-            raise ValueError(msg)
-        coefficients = self._fourier_coefficients
-        n_trials = coefficients.shape[1]
-        # Each replicate leaves out one index of ``observation_axis``; for one
-        # trial-taper observation of ``trials_tapers`` the two axes are
-        # flattened into axis 1 first.
-        flatten_trials_tapers = (
-            self.expectation_type == "trials_tapers" and leave_out == "observation"
-        )
-        observation_axis = 2 if self.expectation_type == "tapers" else 1
-        n_observations = (
-            n_trials * coefficients.shape[2]
-            if flatten_trials_tapers
-            else coefficients.shape[observation_axis]
-        )
-        if (
-            leave_out == "observation"
-            and not self._observations_are_independent
-            and self.expectation_type in {"tapers", "trials_tapers"}
-        ):
-            msg = (
-                f"jackknife with expectation_type={self.expectation_type!r} leaves "
-                "out one taper observation at a time, but this transform's "
-                "observations are correlated (observations_are_independent is "
-                "False: a MorletWavelet smoothing neighborhood, or Welch segments "
-                "overlapping by more than half), so leave-one-out intervals over "
-                "them are invalid. For an interval on the same averaged measure, "
-            )
-            if self.expectation_type == "trials_tapers" and n_trials >= 3:
-                msg += (
-                    "pass leave_out='trial', which leaves out whole trials and is "
-                    "valid with correlated tapers, or "
-                )
-            msg += (
-                "recompute the transform with independent observations: Welch "
-                "with segment_overlap <= 0.5, a Multitaper transform, or "
-                "MorletWavelet without smoothing_time on at least 3 trials (the "
-                "trials are then the observations, and there is no time "
-                "smoothing). expectation_type='trials' keeps the correlated axis "
-                "as an output dimension instead of averaging it, so it measures "
-                "something else."
-            )
+            alternative = self._leave_out_units("observation")
+            if self._leave_out_problem(alternative, over_frequencies) is None:
+                msg += f", or pass leave_out='observation' to leave out one {alternative.kind}"
+            msg += "."
             raise ValueError(msg)
         method, measure = self._resampled_measure(method, "jackknife")
-
-        if n_observations < 3:
-            if leave_out == "trial":
-                msg = (
-                    "jackknife(leave_out='trial') requires at least 3 trials, got "
-                    f"{n_observations}: an interval over n trials has n - 1 degrees "
-                    "of freedom, so 2 trials give a critical value near 13 and 1 "
-                    "trial gives none."
-                )
-                if (
-                    self.expectation_type == "trials_tapers"
-                    and self._observations_are_independent
-                ):
-                    msg += (
-                        " Keep leave_out='observation' to leave out one trial-taper "
-                        "observation at a time."
-                    )
-                else:
-                    msg += " Collect at least 3 trials for an interval."
-            else:
-                msg = (
-                    "jackknife requires at least 3 observations, got "
-                    f"{n_observations}. With two, each leave-one-out replicate has a "
-                    "single observation, which forces magnitude-normalized measures "
-                    "to 1 and makes the interval degenerate (a zero standard error, "
-                    "or NaN under a variance-stabilizing transform such as the "
-                    "coherence default)."
-                )
-            raise ValueError(msg)
-
-        full_estimate = _real_array_result(
-            measure(**method_kwargs),
-            method,
-            "jackknife",
-            structured_hint=(
-                " Jackknife a measure that returns one real array, such as a "
-                "pairwise measure; group measures are not resampled yet."
-            ),
+        band_reducer = (
+            None
+            if frequency_bands is None
+            else self._jackknife_band_reducer(
+                method,
+                frequency_bands,
+                frequency_reduction,
+                method_kwargs,
+                # Angles, by the caller's word: their band mean is circular.
+                circular=True if transformation == "circular" else None,
+            )
         )
-
+        if (
+            _reduces_frequency(method)
+            # Refused below, whatever is left out.
+            and not _MEASURE_SPECS[method].companions
+            # Otherwise there are no trials to leave out instead.
+            and self.expectation_type == "trials_tapers"
+            and self._fourier_coefficients.shape[1] >= _MIN_JACKKNIFE_REPLICATES
+        ):
+            over_frequencies = repr(method)
+        units = self._leave_out_units(leave_out)
+        problem = self._leave_out_problem(units, over_frequencies)
+        if problem is not None:
+            raise ValueError(
+                self._leave_out_message(problem, units, leave_out, over_frequencies)
+            )
+        coefficients = self._fourier_coefficients
+        observation_axis, n_observations = units.axis, units.n_units
         observation_weights = self._observation_weights
         observation_coefficients = coefficients
-        if flatten_trials_tapers:
+        if units.flatten:
             observation_coefficients = coefficients.reshape(
                 coefficients.shape[0],
                 n_observations,
@@ -3506,59 +4148,56 @@ class Connectivity:
                     observation_weights.shape[3],
                     1,
                 )
-        # Where zero weights drop observations, which units each kept bin has:
-        # (n_units, *kept observation axes), a unit counting in a bin if it has
-        # a nonzero weight at any frequency there. Leaving out a unit a bin
-        # never had gives no replicate there.
+        omitted_units = np.arange(units.n_units)
         unit_is_valid = None
         if observation_weights is not None:
-            positive = observation_weights[..., 0] > 0
-            if leave_out == "trial" and self.expectation_type == "trials_tapers":
-                # The unit is a whole trial, kept in a bin if any of its
-                # tapers is.
-                positive = xp.any(positive, axis=2, keepdims=True)
-            present = xp.any(positive, axis=-1)
-            # A frequency keeping only some of a bin's units would need its own
-            # replicates and count; one keeping none is NaN there anyway.
-            if not bool(
-                xp.all(
-                    (positive == present[..., xp.newaxis])
-                    | ~xp.any(positive, axis=observation_axis, keepdims=True)
+            unit_is_valid = self._unit_is_valid(observation_weights, units.axis)
+            # The raw count was checked above; these are the units kept anywhere.
+            n_valid = int(unit_is_valid.sum(axis=0).max())
+            if n_valid < _MIN_JACKKNIFE_REPLICATES:
+                raise ValueError(
+                    self._leave_out_message(
+                        "count", units, leave_out, over_frequencies, n_valid=n_valid
+                    )
                 )
+            omitted_units = np.flatnonzero(
+                unit_is_valid.reshape(units.n_units, -1).any(axis=1)
+            )
+            unit_is_valid = unit_is_valid[omitted_units]
+            if unit_is_valid.all():
+                unit_is_valid = None
+
+        full_estimate = _real_array_result(
+            measure(**method_kwargs),
+            method,
+            "jackknife",
+            structured_hint=(
+                " Jackknife a measure that returns one real array, such as a "
+                "pairwise measure; group measures are not resampled yet."
+            ),
+        )
+        reduce_to_bands: Callable[[NDArray[np.floating]], NDArray[np.floating]] = _identity
+        phase_concentration = None
+        if band_reducer is not None:
+            frequency_axis = self._frequency_axis(method, full_estimate.ndim)
+            if (
+                frequency_axis is None
+                or frequency_axis >= full_estimate.ndim
+                or full_estimate.shape[frequency_axis] != band_reducer.n_frequencies
             ):
                 msg = (
-                    "jackknife needs observation_weights that drop the same "
-                    "observations at every frequency of a bin (or all of them), as "
-                    "Multitaper(artifact_samples=...) and MorletWavelet(edge_mode='nan') "
-                    "do; these drop an observation at some frequencies only, which "
-                    "would give those frequencies a different count of replicates. "
-                    "Compute the interval one frequency at a time, or zero an "
-                    "observation's weight at every frequency."
+                    f"jackknife cannot reduce {method!r} to frequency_bands: its "
+                    f"result, of shape {full_estimate.shape}, has no axis of its "
+                    f"{band_reducer.n_frequencies} frequencies at position "
+                    f"{frequency_axis}."
                 )
                 raise ValueError(msg)
-            if self.expectation_type == "trials_tapers":
-                present = present[:, :, 0]
-            present = to_numpy(xp.moveaxis(present, observation_axis, 0))
-            if not present.all():
-                unit_is_valid = present
-        units = "trials" if leave_out == "trial" else "observations"
-        # The raw count was checked above; these are the units kept anywhere.
-        if unit_is_valid is not None and (n_valid := int(unit_is_valid.sum(0).max())) < 3:
-            caller = "jackknife(leave_out='trial')" if leave_out == "trial" else "jackknife"
-            msg = (
-                f"{caller} requires at least 3 {units}, got {n_valid} with "
-                "nonzero weight in any bin. With two, "
-                "each leave-one-out replicate has a single one, which forces "
-                "magnitude-normalized measures to 1 and makes the interval "
-                "degenerate (a zero standard error, or NaN under a "
-                "variance-stabilizing transform such as the coherence default)."
-            )
-            raise ValueError(msg)
-        omitted_units: Sequence[int] = range(n_observations)
-        if unit_is_valid is not None:
-            omitted_units = np.flatnonzero(
-                unit_is_valid.reshape(n_observations, -1).any(axis=1)
-            ).tolist()
+            reduce_to_bands = functools.partial(band_reducer, axis=frequency_axis)
+            if band_reducer.reduction == "circular_mean":
+                phase_concentration = band_reducer.phase_concentration(
+                    full_estimate, axis=frequency_axis
+                )
+        full_estimate = reduce_to_bands(full_estimate)
 
         replicates: list[NDArray[np.floating]] = []
         # The full estimate carried the migration notices; the replicates do not.
@@ -3582,7 +4221,9 @@ class Connectivity:
                 if isinstance(replicate, tuple) or np.iscomplexobj(replicate):
                     msg = f"jackknife requires a real array result from {method!r}."
                     raise TypeError(msg)
-                replicates.append(np.asarray(replicate))
+                replicates.append(reduce_to_bands(np.asarray(replicate)))
+                # Free this replicate's coefficients and cached matrices.
+                del subset, subset_weights, replicate_connectivity, replicate
         finally:
             _emit_migration_notices.reset(token)
 
@@ -3605,55 +4246,156 @@ class Connectivity:
                 resolved_transformation = "identity"
         else:
             resolved_transformation = transformation
+        leave_one_out = np.stack(replicates, axis=0)
+        # The stack is a copy: free the list before the interval's temporaries.
+        replicates.clear()
         replicate_is_valid = None
-        if unit_is_valid is not None and not unit_is_valid[omitted_units].all():
+        if unit_is_valid is not None:
             # Each bin's replicates lead the measure's own axes.
-            kept_shape = unit_is_valid.shape[1:]
-            replicate_is_valid = unit_is_valid[omitted_units].reshape(
-                (
-                    len(omitted_units),
-                    *kept_shape,
-                    *(1,) * (full_estimate.ndim - len(kept_shape)),
-                )
+            n_measure_axes = leave_one_out.ndim - unit_is_valid.ndim
+            replicate_is_valid = unit_is_valid.reshape(
+                (*unit_is_valid.shape, *(1,) * n_measure_axes)
             )
-            too_few = unit_is_valid.sum(axis=0) < 3
-            if too_few.any():
-                warnings.warn(
-                    f"jackknife: observation_weights leave fewer than 3 {units} "
-                    f"in {int(too_few.sum())} of {too_few.size} bins (see "
-                    "n_valid_observations), too few for a leave-one-out interval, so "
-                    "the bias-corrected estimate, standard error and bounds are NaN "
-                    "there.",
-                    UserWarning,
-                    stacklevel=stacklevel_outside_package(),
-                )
-                replicate_is_valid = replicate_is_valid & ~too_few.reshape(
-                    replicate_is_valid.shape[1:]
-                )
-        result = jackknife_confidence_interval(
+        result = _jackknife_interval(
             full_estimate,
-            np.stack(replicates, axis=0),
+            leave_one_out,
             confidence_level=confidence_level,
             transformation=resolved_transformation,
+            interval_center=interval_center,
+            # A NaN replicate of a unit the bin has is a NaN value of the
+            # measure, which makes the bin's interval NaN.
+            replicate_is_valid=replicate_is_valid,
             # PLV's diagonal is 1 by definition, not a saturated estimate.
-            _saturated_by_construction=(
+            saturated_by_construction=(
                 np.eye(self.n_signals, dtype=bool)
                 if method == "phase_locking_value"
                 else False
             ),
-            _replicate_is_valid=replicate_is_valid,
+            describe_too_few=lambda n_too_few, n_bins, threshold: (
+                f"jackknife: observation_weights leave fewer than {threshold} "
+                f"{units.noun} in {n_too_few} of {n_bins} bins (see "
+                "n_valid_observations)"
+            ),
         )
         if resolved_transformation == "fisher" and method in _NONNEGATIVE_MAGNITUDE_MEASURES:
             # tanh maps the atanh-scale interval onto [-1, 1], but a magnitude
             # cannot be negative: clamp at 0, as fisher_squared's back-transform
-            # does for magnitude-squared coherence.
+            # does for magnitude-squared coherence. (Only a bias-corrected
+            # upper bound can be negative; it is clipped below.)
             lower, upper = result.confidence_interval
             result = replace(
                 result,
                 bias_corrected=np.maximum(result.bias_corrected, 0.0),
                 confidence_interval=(np.maximum(lower, 0.0), upper),
             )
-        return result
+        if interval_center == "bias_corrected":
+            result = self._interval_within_range(result, method)
+        if phase_concentration is not None:
+            self._warn_of_spread_band_phases(result, phase_concentration, method)
+        # A replicate that does not count in a bin is the estimate there, so one
+        # that is NaN counts. Bins with too few units have had their warning.
+        n_undefined = int(
+            np.count_nonzero(
+                np.isnan(leave_one_out).any(axis=0)
+                & np.isfinite(full_estimate)
+                & (np.asarray(result.n_replicates) > 0)
+            )
+        )
+        if n_undefined:
+            msg = (
+                f"jackknife: {n_undefined} of {full_estimate.size} intervals of "
+                f"{method} are NaN although their estimates are not, because "
+                f"{method} is undefined (NaN) without one of the {units.noun}."
+            )
+            if method == "delay":
+                msg += (
+                    " delay is defined only in each pair's longest run of bins with "
+                    "significant coherence, and leaving out data can shorten it (a "
+                    "band with a NaN bin is NaN). Raise significance_threshold, or "
+                    "use a narrower band."
+                )
+            warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
+        return replace(
+            result,
+            replicates=leave_one_out if keep_replicates else None,
+            frequency_bands=(
+                None
+                if frequency_bands is None
+                else {name: (low, high) for name, (low, high) in frequency_bands.items()}
+            ),
+            frequency_reduction=None if frequency_bands is None else frequency_reduction,
+            leave_out=leave_out,
+            leave_out_unit=units.kind,
+        )
+
+    @staticmethod
+    def _warn_of_spread_band_phases(
+        result: JackknifeResult,
+        phase_concentration: NDArray[np.floating],
+        method: str,
+    ) -> None:
+        """Warn of band phases whose circular mean does not describe the band."""
+        lower, upper = result.confidence_interval
+        # Phases reported as unresolved (the whole circle) have had their warning.
+        n_spread = int(
+            np.count_nonzero(
+                (phase_concentration < _MIN_BAND_PHASE_CONCENTRATION)
+                & (upper - lower < 2 * np.pi)
+            )
+        )
+        if not n_spread:
+            return
+        msg = (
+            f"jackknife: in {n_spread} of {phase_concentration.size} band values of "
+            f"{method} the phases of the band's bins are spread around the "
+            "circle (mean resultant length below "
+            f"{_MIN_BAND_PHASE_CONCENTRATION}), so their circular mean does not "
+            "describe them, however narrow its interval. A time lag turns the "
+            "phase with frequency: where it turns more than a full cycle across "
+            "the band, the band's mean phase can be opposite to the phase at its "
+            "center. Use narrower bands, or measure the lag instead "
+            "(phase_slope_index, delay)."
+        )
+        warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
+
+    def _interval_within_range(self, result: JackknifeResult, method: str) -> JackknifeResult:
+        """A bias-corrected interval with its bounds clipped to ``method``'s range.
+
+        The center can lie beyond the range (a nonnegative Granger value below
+        0). Warns with the number of intervals that lay wholly at or beyond a
+        boundary. An unregistered measure has no range to clip to.
+        """
+        # The registry imports this module, so it is imported here.
+        from spectral_connectivity._measure_registry import _MEASURE_SPECS
+
+        spec = _MEASURE_SPECS.get(method)
+        if spec is None:
+            return result
+        low, high = spec.value_range
+        lower, upper = result.confidence_interval
+        # An estimate on the boundary itself (a diagonal that is 1 by
+        # definition) is not one the correction took there.
+        rounding = 100 * float(xp.finfo(self._fourier_coefficients.dtype).eps)
+        on_boundary = (result.estimate <= low + rounding) | (
+            result.estimate >= high - rounding
+        )
+        n_collapsed = int(np.count_nonzero(((upper <= low) | (lower >= high)) & ~on_boundary))
+        if n_collapsed:
+            warnings.warn(
+                f"jackknife: {n_collapsed} of {result.estimate.size} bias-corrected "
+                f"intervals of {method} lie wholly outside the measure's range and "
+                "were clipped to a single point on its boundary ([0, 0], say): the "
+                "bias-corrected estimate is beyond the range there, and the interval "
+                "says nothing about the size of the measure. To ask whether there is "
+                "any coupling, test each frequency (surrogate_test, or "
+                "statistics.coherence_significance_p_value for coherence).",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
+        return replace(
+            result,
+            confidence_interval=(np.clip(lower, low, high), np.clip(upper, low, high)),
+        )
 
     @_refused_for_exact_spectrum("surrogate_null")
     def surrogate_test(
@@ -4518,13 +5260,9 @@ class Connectivity:
             return tested, np.broadcast_to(np.intp(n_units), estimate.shape)
         valid_units_per_freq = self._surrogate_unit_counts(unit_axes)
         n_nonnegative = valid_units_per_freq.shape[-1]
-        dims = self._result_dims(method, estimate.ndim)
-        band_summed = dims is not None and "frequency" not in dims
-        frequency_axis = (
-            dims.index("frequency")
-            if dims is not None and not band_summed
-            else len(self._kept_observation_axes)
-        )
+        located = self._frequency_axis(method, estimate.ndim)
+        band_summed = located is None
+        frequency_axis = len(self._kept_observation_axes) if located is None else located
         per_frequency = (
             not band_summed
             and estimate.ndim >= frequency_axis + 3
@@ -4677,13 +5415,9 @@ class Connectivity:
         # frequency_range. Otherwise the frequency axis follows the kept
         # observation axes; an unregistered measure is taken to have it there
         # if its length is right.
-        dims = self._result_dims(method, estimate.ndim)
-        band_summed = dims is not None and "frequency" not in dims
-        frequency_axis = (
-            dims.index("frequency")
-            if dims is not None and not band_summed
-            else len(self._kept_observation_axes)
-        )
+        located = self._frequency_axis(method, estimate.ndim)
+        band_summed = located is None
+        frequency_axis = len(self._kept_observation_axes) if located is None else located
         per_frequency = (
             not band_summed
             and estimate.ndim >= frequency_axis + 3

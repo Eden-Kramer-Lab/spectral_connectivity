@@ -1617,8 +1617,8 @@ def test_jackknife_interval_coverage_for_gaussian_mean():
     samples = rng.standard_normal((n_repetitions, n))
     estimate = samples.mean(axis=1)
     # Leave-one-out means, stacked on the first axis: shape (n, n_repetitions).
-    leave_one_out = (samples.sum(axis=1)[None, :] - samples.T) / (n - 1)
-    result = jackknife_confidence_interval(estimate, leave_one_out, confidence_level=0.95)
+    replicates = (samples.sum(axis=1)[None, :] - samples.T) / (n - 1)
+    result = jackknife_confidence_interval(estimate, replicates, confidence_level=0.95)
 
     lower, upper = result.confidence_interval
     coverage = np.mean((lower <= 0.0) & (upper >= 0.0))
@@ -1648,7 +1648,9 @@ def test_jackknife_interval_covers_a_known_magnitude_squared_coherence():
         _coherent_gaussian_coefficients(rng, coherence, n_replicates, n_trials=n_observations)
     )
 
-    result = connectivity.jackknife("magnitude_squared_coherence", confidence_level=0.95)
+    result = connectivity.jackknife(
+        "magnitude_squared_coherence", leave_out="observation", confidence_level=0.95
+    )
 
     lower = result.confidence_interval[0][:, 0, 0, 1]
     upper = result.confidence_interval[1][:, 0, 0, 1]
@@ -1658,7 +1660,7 @@ def test_jackknife_interval_covers_a_known_magnitude_squared_coherence():
     # Student t approximations.
     limit = 5 * np.sqrt(0.95 * 0.05 / n_replicates) + 0.0075
     assert result.transformation == "fisher_squared"
-    assert result.n_observations == n_observations
+    assert result.n_replicates == n_observations
     assert abs(coverage - 0.95) < limit
 
 
