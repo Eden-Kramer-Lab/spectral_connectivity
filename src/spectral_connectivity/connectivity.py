@@ -3353,7 +3353,7 @@ class Connectivity:
         )
 
     def _leave_out_problem(
-        self, units: _LeaveOutUnits, band_statistic: bool
+        self, units: _LeaveOutUnits, over_frequencies: str | None
     ) -> Literal["correlated", "bands", "count"] | None:
         """Why leaving out ``units`` one at a time gives no valid interval.
 
@@ -3361,11 +3361,13 @@ class Connectivity:
         a trial, with ``observations_are_independent`` False); ``"bands"``:
         for a statistic over frequencies, they are tapers of the same samples,
         correlated across nearby frequencies; ``"count"``: fewer than 3.
-        ``None`` when the interval is valid.
+        ``None`` when the interval is valid. ``over_frequencies`` is the
+        argument of ``jackknife`` that combines frequencies, as the message
+        shows it, or ``None``.
         """
         if units.kind != "trial" and not self._observations_are_independent:
             return "correlated"
-        if band_statistic and units.kind == "taper":
+        if over_frequencies is not None and units.kind == "taper":
             return "bands"
         if units.n_units < _MIN_JACKKNIFE_REPLICATES:
             return "count"
@@ -3376,7 +3378,7 @@ class Connectivity:
         problem: Literal["correlated", "bands", "count"],
         units: _LeaveOutUnits,
         leave_out: str,
-        band_statistic: bool,
+        over_frequencies: str | None,
         n_valid: int | None = None,
     ) -> str:
         """The refusal for ``problem`` (see :meth:`_leave_out_problem`).
@@ -3423,8 +3425,8 @@ class Connectivity:
                     "pass leave_out='trial', which leaves out whole trials and is "
                     "valid with correlated tapers, or "
                 )
-            # A band statistic may not leave out a Multitaper transform's tapers.
-            multitaper = "" if band_statistic else "a Multitaper transform, "
+            # A statistic over frequencies may not leave out a Multitaper's tapers.
+            multitaper = "a Multitaper transform, " if over_frequencies is None else ""
             return msg + (
                 "recompute the transform with independent observations: Welch "
                 f"with segment_overlap <= 0.5, {multitaper}or "
@@ -3436,12 +3438,12 @@ class Connectivity:
             )
         if problem == "bands":
             msg = (
-                "jackknife(frequency_bands=...) cannot leave out one taper at a "
+                f"jackknife({over_frequencies}) cannot leave out one taper at a "
                 "time (leave_out='observation' with "
                 f"expectation_type={expectation_type!r}): a taper's Fourier "
                 "coefficients are correlated with the other tapers' across the "
-                "frequencies of a band, so the replicates are not independent and "
-                "the band interval is too narrow (see the Notes of "
+                "frequencies being combined, so the replicates are not independent "
+                "and the interval can be too narrow (see the Notes of "
                 "Connectivity.jackknife). "
             )
             if n_trials < _MIN_JACKKNIFE_REPLICATES:
@@ -3472,7 +3474,7 @@ class Connectivity:
                 "trials give a critical value near 13 and 1 trial gives none."
             )
             alternative = self._leave_out_units("observation")
-            alternative_problem = self._leave_out_problem(alternative, band_statistic)
+            alternative_problem = self._leave_out_problem(alternative, over_frequencies)
             if alternative_problem is None:
                 return msg + (
                     f" Pass leave_out='observation' to leave out one "
@@ -4070,7 +4072,10 @@ class Connectivity:
         _validate_interval_center(interval_center)
         # These modules import this one, so their helpers are imported here.
         from spectral_connectivity._frequency_bands import _validate_frequency_reduction
-        from spectral_connectivity._measure_registry import _reduces_frequency
+        from spectral_connectivity._measure_registry import (
+            _MEASURE_SPECS,
+            _reduces_frequency,
+        )
 
         _validate_frequency_reduction(frequency_reduction)
         if frequency_reduction == "integral" and frequency_bands is None:
@@ -4085,6 +4090,7 @@ class Connectivity:
         if leave_out not in ("observation", "trial"):
             msg = f"leave_out must be 'observation' or 'trial'; got {leave_out!r}."
             raise ValueError(msg)
+        over_frequencies = None if frequency_bands is None else "frequency_bands=..."
         if leave_out == "trial" and self.expectation_type == "tapers":
             msg = (
                 "jackknife(leave_out='trial') leaves out one trial at a time, but "
@@ -4094,7 +4100,7 @@ class Connectivity:
                 "out"
             )
             alternative = self._leave_out_units("observation")
-            if self._leave_out_problem(alternative, frequency_bands is not None) is None:
+            if self._leave_out_problem(alternative, over_frequencies) is None:
                 msg += f", or pass leave_out='observation' to leave out one {alternative.kind}"
             msg += "."
             raise ValueError(msg)
@@ -4111,29 +4117,21 @@ class Connectivity:
                 circular=True if transformation == "circular" else None,
             )
         )
+        if (
+            _reduces_frequency(method)
+            # Refused below, whatever is left out.
+            and not _MEASURE_SPECS[method].companions
+            # Otherwise there are no trials to leave out instead.
+            and self.expectation_type == "trials_tapers"
+            and self._fourier_coefficients.shape[1] >= _MIN_JACKKNIFE_REPLICATES
+        ):
+            over_frequencies = repr(method)
         units = self._leave_out_units(leave_out)
-        band_statistic = frequency_bands is not None
-        problem = self._leave_out_problem(units, band_statistic)
+        problem = self._leave_out_problem(units, over_frequencies)
         if problem is not None:
             raise ValueError(
-                self._leave_out_message(problem, units, leave_out, band_statistic)
+                self._leave_out_message(problem, units, leave_out, over_frequencies)
             )
-        n_trials = self._fourier_coefficients.shape[1]
-        if (
-            units.kind == "taper"
-            and self.expectation_type == "trials_tapers"
-            and n_trials >= _MIN_JACKKNIFE_REPLICATES
-            and _reduces_frequency(method)
-        ):
-            msg = (
-                f"jackknife(leave_out='observation') of {method} would leave out one "
-                f"taper at a time, but {method} combines the frequencies of its range, "
-                "where one taper's Fourier coefficients are correlated with the other "
-                "tapers', so the interval can be too narrow (see the Notes of "
-                "Connectivity.jackknife). Pass leave_out='trial' to leave out one whole "
-                f"trial at a time; these data have {n_trials}."
-            )
-            raise ValueError(msg)
         coefficients = self._fourier_coefficients
         observation_axis, n_observations = units.axis, units.n_units
         observation_weights = self._observation_weights
@@ -4163,7 +4161,7 @@ class Connectivity:
             if n_valid < _MIN_JACKKNIFE_REPLICATES:
                 raise ValueError(
                     self._leave_out_message(
-                        "count", units, leave_out, band_statistic, n_valid=n_valid
+                        "count", units, leave_out, over_frequencies, n_valid=n_valid
                     )
                 )
             omitted_units = np.flatnonzero(

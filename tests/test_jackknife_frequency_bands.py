@@ -693,7 +693,7 @@ def test_bands_refuse_leaving_out_tapers(time_series, monkeypatch, expectation_t
 
     message = str(error.value)
     assert "cannot leave out one taper at a time" in message
-    assert "correlated with the other tapers' across the frequencies of a band" in message
+    assert "correlated with the other tapers' across the frequencies being combined" in message
     assert "see the Notes of Connectivity.jackknife" in message
     assert f"these data have {n_trials}" in message
     if n_trials < 3:
@@ -2082,8 +2082,24 @@ def test_phase_slope_index_refuses_leaving_out_tapers_when_trials_can_be(
 
     _, connectivity = _connectivity(time_series)
     _refuse_computing(monkeypatch, "phase_slope_index")
-    with pytest.raises(ValueError, match=r"Pass leave_out='trial'.*these data have 5"):
+    with pytest.raises(
+        ValueError,
+        match=r"jackknife\('phase_slope_index'\) cannot leave out one taper.*"
+        r"Pass leave_out='trial'.*these data have 5",
+    ):
         connectivity.jackknife("phase_slope_index", **kwargs)
+
+    # Correlated observations: do not advise a transform refused just above.
+    correlated = Connectivity(
+        connectivity.fourier_coefficients, observations_are_independent=False
+    )
+    with pytest.raises(ValueError, match="pass leave_out='trial'") as refusal:
+        correlated.jackknife("phase_slope_index", **kwargs)
+    assert "Multitaper" not in str(refusal.value)
+
+    # group_delay reduces frequency too, but leaving out trials is no remedy.
+    with pytest.raises(TypeError, match="tuple-valued measure 'group_delay'"):
+        connectivity.jackknife("group_delay", **kwargs)
 
 
 # --- The band estimate is the labeled band value -----------------------------
