@@ -2679,12 +2679,12 @@ def test_band_power_in_part_of_the_last_cell_of_one_sided_coefficients_is_refuse
     """One-sided coefficients do not record their FFT length, and only an even
     length has a Nyquist bin, whose cell the integral folds: a band that
     takes part of the last bin's cell, and not all of it, holds a different
-    power for an even length and for an odd one. Nothing in the coefficients says which. (The last
-    bin of a real signal is real at Nyquist, but that of nine-sample impulses
-    is real too, at 4 Hz below a Nyquist of 4.5 Hz.) The band is refused,
-    before power is computed; two-sided coefficients give their length, and
-    their band holds half the last bin's cell for an odd length and the whole
-    folded cell for an even one."""
+    power for an even length and for an odd one. Nothing in the coefficients
+    says which. (The last bin of a real signal is real at Nyquist, but that of
+    nine-sample impulses is real too, at 4 Hz below a Nyquist of 4.5 Hz.) The
+    band is refused, before power is computed; two-sided coefficients give
+    their length, and their band holds half the last bin's cell for an odd
+    length and the whole folded cell for an even one."""
     two_sided, one_sided = coefficients(n_samples)
     last = float(two_sided.frequencies[-1])
     kwargs = {
@@ -2761,16 +2761,21 @@ def test_bands_reach_the_last_of_log_spaced_one_sided_frequencies():
     )
 
 
+def _keeping_bins(one_sided, kept):
+    """A Connectivity of ``one_sided``'s bins where ``kept`` is True."""
+    return Connectivity(
+        to_host(one_sided.fourier_coefficients)[..., kept, :],
+        frequencies=to_host(one_sided.frequencies)[kept],
+        is_one_sided=True,
+    )
+
+
 def test_an_fft_with_bins_removed_still_has_an_unknown_last_cell():
     """Bins removed around line noise leave an uneven grid whose last bin can
     still be the Nyquist bin."""
     _, one_sided = _real_signal_coefficients(40)
-    frequencies = to_host(one_sided.frequencies)
-    kept = ~np.isin(frequencies, [6.0, 13.0])
-    connectivity = Connectivity(
-        to_host(one_sided.fourier_coefficients)[..., kept, :],
-        frequencies=frequencies[kept],
-        is_one_sided=True,
+    connectivity = _keeping_bins(
+        one_sided, ~np.isin(to_host(one_sided.frequencies), [6.0, 13.0])
     )
     with pytest.raises(ValueError, match="band 'top'"):
         _one_sided_band_power(connectivity, (18, 20))
@@ -2794,11 +2799,8 @@ def test_all_of_a_last_cell_beside_a_removed_bin_still_needs_the_fft_length(n_sa
     """
     _, one_sided = _real_signal_coefficients(n_samples)
     frequencies = to_host(one_sided.frequencies)
-    kept = np.arange(len(frequencies)) != len(frequencies) - 2
-    connectivity = Connectivity(
-        to_host(one_sided.fourier_coefficients)[..., kept, :],
-        frequencies=frequencies[kept],
-        is_one_sided=True,
+    connectivity = _keeping_bins(
+        one_sided, np.arange(len(frequencies)) != len(frequencies) - 2
     )
     last = float(frequencies[-1])
     with pytest.raises(ValueError, match="band 'top'") as error:

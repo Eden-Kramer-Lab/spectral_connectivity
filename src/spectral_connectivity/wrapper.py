@@ -414,12 +414,10 @@ def frequency_band_reduce(
     (``mt_nyquist_frequency`` on a 2.x result), and otherwise from
     ``result``'s own. This package's results have it unless they come from
     one-sided coefficients in Hz: ``np.fft.rfft`` or wavelet output given to
-    :func:`fourier_connectivity`, or a one-sided transform of your own.
-
-    For those, an ``"integral"`` band that takes only part of the last bin's
-    cell (half a bin either side of it) raises ``ValueError``, here and in the
-    wrappers: its power differs by up to a factor of two between an even and
-    an odd FFT length. Do one of the following:
+    :func:`fourier_connectivity`, or a one-sided transform of your own. For
+    those, an ``"integral"`` band that takes only part of the last bin's cell
+    (half a bin either side of it) raises ``ValueError``, here and in the
+    wrappers. Do one of the following:
 
     - choose a band that takes none of that cell (ends at or below the midpoint
       of the last two bins) or all of it (ends half a bin or more above the
@@ -434,17 +432,15 @@ def frequency_band_reduce(
       ``frequency_range`` or ``frequency_decimation`` together with the bands
       instead. Only the wrapper knows whether the last bin was dropped.
 
-    Frequencies that cannot be an FFT's, such as most log-spaced wavelet
-    frequencies, are integrated without this check. Evenly spaced ones are
-    checked, and so are octaves (2, 4, 8, ... Hz), which could be an FFT's bins
-    with some removed.
-
-    A result without this package's attributes (made elsewhere, or by an xarray
-    operation that dropped them) is not checked: the last bin of a grid
-    starting at 0 Hz is taken to be the Nyquist bin. That is wrong for an odd
-    FFT length and for a cropped result, so record ``nyquist_frequency`` on it
-    first. If you convert the ``frequency`` coordinate to other units, convert
-    ``nyquist_frequency`` too.
+    Frequencies that cannot be an FFT's, such as most log-spaced ones, are
+    integrated without this check; octaves (2, 4, 8, ... Hz) could be an FFT's
+    bins with some removed, and are checked. A result without this package's
+    attributes (made elsewhere, or by an xarray operation that dropped them) is
+    not checked either: the last bin of a grid starting at 0 Hz is taken to be
+    the Nyquist bin, so record ``nyquist_frequency`` first if the FFT length is
+    odd or the result was cropped. If you convert the ``frequency`` coordinate
+    to other units, convert ``nyquist_frequency`` and ``frequency_bin_spacing``
+    too.
 
     Existing ``band``, ``band_lower``, ``band_upper``, or ``valid_time_band``
     coordinates are discarded, with a warning: band reduction defines its own.
