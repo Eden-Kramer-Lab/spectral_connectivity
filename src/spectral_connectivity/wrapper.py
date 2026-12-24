@@ -2386,34 +2386,14 @@ def fourier_connectivity(
         "is_one_sided": one_sided,
         "one_sided_inferred": is_one_sided is None and inferred_one_sided,
     }
-    all_frequencies = connectivity.all_frequencies
     if signal_metadata.n_trials is not None:
         metadata["n_trials"] = signal_metadata.n_trials
     if frequency_units == "cycles/sample":
         # The normalized grid establishes a Nyquist coordinate, not a physical
         # sampling rate in Hz. Retain it for integration after cropping.
         metadata["nyquist_frequency"] = 0.5
-    elif not one_sided and all_frequencies.size > 1:
-        # Bin n_fft // 2 of an FFT-order grid is the farthest from 0 Hz, so its
-        # rounding moves the rate least. For an even n_fft it is the Nyquist
-        # bin itself: the recorded Nyquist frequency is that bin's stored value
-        # whatever the grid's rounding. An odd n_fft has no Nyquist bin: its top
-        # bin is n_fft // 2 bins of sampling_frequency / n_fft above zero. The
-        # arithmetic stays in the grid's precision (float32 at least), which
-        # rounds the rate back to within a unit in its last place: a 3-bin
-        # float32 grid of a 100 Hz rate records 100.0.
-        n_fft = all_frequencies.size
-        precision = np.result_type(all_frequencies.dtype, np.float32).type
-        # Converted before abs: an integer grid's Nyquist bin can be its
-        # dtype's minimum, which has no absolute value in that dtype.
-        top = abs(precision(all_frequencies[n_fft // 2]))
-        sampling_frequency = (
-            precision(2) * top
-            if n_fft % 2 == 0
-            else top * precision(n_fft) / precision(n_fft // 2)
-        )
-        metadata["sampling_frequency"] = float(sampling_frequency)
-        metadata["nyquist_frequency"] = float(sampling_frequency) / 2
+    elif connectivity._known_nyquist_frequency is not None:
+        metadata["sampling_frequency"] = 2 * connectivity._known_nyquist_frequency
     return _labeled_measures(
         connectivity,
         request,

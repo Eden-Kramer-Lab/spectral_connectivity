@@ -2625,6 +2625,31 @@ class Connectivity:
         """
         return self._frequencies
 
+    @property
+    def _known_nyquist_frequency(self) -> float | None:
+        """The Nyquist frequency in the units of ``frequencies``, if known.
+
+        Two-sided coefficients give their FFT length, which places it: on the
+        last non-negative bin for an even length, and half a bin above it for
+        an odd one. One-sided coefficients do not, and nothing in them tells an
+        even length's Nyquist bin from an odd length's last bin (a real
+        signal's are real at Nyquist, but can be real anywhere): only the
+        record of a transform of this package does.
+        """
+        n_fft_samples = len(self._frequencies)
+        if self._is_one_sided or n_fft_samples < 2:
+            return self._nyquist_frequency
+        # The arithmetic stays in the grid's precision (float32 at least), which
+        # rounds a rate back to within a unit in its last place: a 3-bin float32
+        # grid of a 100 Hz rate gives 50.0. Converted before abs: an integer
+        # grid's Nyquist bin can be its dtype's minimum.
+        frequencies = self.all_frequencies
+        precision = np.result_type(frequencies.dtype, np.float32).type
+        nyquist = abs(precision(frequencies[n_fft_samples // 2]))
+        if n_fft_samples % 2:
+            nyquist = nyquist * precision(n_fft_samples) / precision(n_fft_samples - 1)
+        return float(nyquist)
+
     @cached_property
     def _power(self) -> NDArray[np.floating]:
         # Reused by coherency and directed measures; the input setters discover
@@ -3593,18 +3618,7 @@ class Connectivity:
                     method_kwargs.get("frequencies_of_interest"),
                 ).mask
             ]
-        is_integral = frequency_reduction == "integral"
-        # The Nyquist bin, whose cell an integral folds, is the last bin of an
-        # even FFT length. Two-sided coefficients give their length. One-sided
-        # coefficients do not, and nothing in them tells an even length's
-        # Nyquist bin from an odd length's last bin (a real signal's
-        # coefficients are real at Nyquist, but can be real anywhere): only a
-        # recorded Nyquist frequency says whether the last bin lies on it.
-        nyquist_frequency = None
-        if is_integral and self._is_one_sided:
-            nyquist_frequency = self._nyquist_frequency
-        elif is_integral and len(self._frequencies) % 2 == 0:
-            nyquist_frequency = float(self.frequencies[-1])
+        nyquist_frequency = self._known_nyquist_frequency
         reducer = _band_reducer(
             frequencies,
             frequency_bands,
@@ -3615,9 +3629,8 @@ class Connectivity:
             circular=circular,
         )
         if (
-            is_integral
-            and self._is_one_sided
-            and self._nyquist_frequency is None
+            frequency_reduction == "integral"
+            and nyquist_frequency is None
             and _may_be_fft_bins(self.frequencies)
         ):
             # The bands are valid here, on a grid of at least two bins.
@@ -3832,8 +3845,9 @@ class Connectivity:
             without a frequency axis (``phase_slope_index``, ``group_delay``),
             ``delay`` with a ``frequency_resolution`` wider than its bin
             spacing, an ``"integral"`` band that takes part of what may be the
-            Nyquist bin's cell of one-sided coefficients (see ``frequency_reduction``), and leaving
-            out tapers of the same samples (see Notes).
+            Nyquist bin's cell of one-sided coefficients (see
+            ``frequency_reduction``), and leaving out tapers of the same
+            samples (see Notes).
         TypeError
             If the measure is complex or returns several arrays, or
             ``keep_replicates`` is not a bool.

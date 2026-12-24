@@ -389,31 +389,24 @@ def test_band_power_up_to_the_last_bin_without_a_recorded_rate(n_samples):
         band_power(one_sided, ["below", "top"])
 
 
-@pytest.mark.parametrize("n_samples", [2, 3])
-def test_the_shortest_two_sided_transforms_record_their_nyquist_frequency(n_samples):
-    """Two bins are enough to place it."""
-
-    class ShortTransform:
-        frequencies = np.fft.fftfreq(n_samples, 1 / 250)
-        time = np.array([0.0])
-
-        def fft(self):
-            return np.ones((1, 4, 1, n_samples, 2), dtype=complex)
-
-    result = connectivity_to_xarray(ShortTransform(), method="power")
-    assert result.attrs["nyquist_frequency"] == pytest.approx(125.0, rel=1e-12)
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("n_samples", [2, 3, 89])
+def test_two_sided_coefficients_record_the_nyquist_frequency_of_their_grid(n_samples, dtype):
+    """Two bins are enough to place it, and it is rounded as the grid is:
+    exactly 50 Hz also from a float32 grid."""
+    transform = _MinimalTransform(
+        np.ones((1, 4, 1, n_samples, 2), dtype=complex),
+        np.fft.fftfreq(n_samples, 1 / 100).astype(dtype),
+    )
+    result = connectivity_to_xarray(transform, method="power")
+    assert result.attrs["nyquist_frequency"] == 50.0
 
 
 def test_a_two_sided_transform_of_one_bin_records_no_nyquist_frequency():
     """One bin at 0 Hz places no Nyquist frequency, and power is computed."""
-
-    class OneBin:
-        frequencies = np.array([0.0])
-        time = np.array([0.0])
-
-        def fft(self):
-            return np.arange(1.0, 9.0).reshape(1, 4, 1, 1, 2) + 0j
-
-    result = connectivity_to_xarray(OneBin(), method="power")
+    transform = _MinimalTransform(
+        np.arange(1.0, 9.0).reshape(1, 4, 1, 1, 2) + 0j, np.array([0.0])
+    )
+    result = connectivity_to_xarray(transform, method="power")
     np.testing.assert_allclose(result.values.ravel(), [21.0, 30.0])
     assert "nyquist_frequency" not in result.attrs

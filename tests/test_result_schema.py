@@ -771,6 +771,33 @@ def _one_sided_dataarray(data, frequency):
     )
 
 
+def _coefficient_pair(data, n_fft=90, sampling_frequency=250):
+    """One-sided and two-sided coefficients of the first ``n_fft`` samples."""
+    data, step = data[:n_fft], 1 / sampling_frequency
+    return (
+        _one_sided_dataarray(data, np.fft.rfftfreq(n_fft, step)),
+        _fourier_dataarray(data, np.fft.fftfreq(n_fft, step)),
+    )
+
+
+def _integral(coefficients, bands, **kwargs):
+    return fourier_connectivity(
+        coefficients,
+        method="power",
+        frequency_bands=bands,
+        frequency_reduction="integral",
+        **kwargs,
+    )
+
+
+def _assert_same_integral(one_sided, two_sided, bands, **kwargs):
+    np.testing.assert_allclose(
+        _integral(one_sided, bands, is_one_sided=True, **kwargs).values,
+        _integral(two_sided, bands, **kwargs).values,
+        rtol=1e-12,
+    )
+
+
 @pytest.mark.parametrize("n_fft", [90, 89], ids=["even", "odd"])
 @pytest.mark.parametrize("reduced", ["by the wrapper", "afterward", "in a dataset"])
 def test_one_sided_band_power_is_that_of_the_two_sided_coefficients(data, n_fft, reduced):
@@ -782,10 +809,8 @@ def test_one_sided_band_power_is_that_of_the_two_sided_coefficients(data, n_fft,
     one-sided ones, because nothing says which length it is; the two-sided
     ones integrate it. It holds when the wrapper reduces, and when its
     unreduced result is reduced afterward, alone or in a Dataset."""
-    data = data[:n_fft]
+    one_sided, two_sided = _coefficient_pair(data, n_fft)
     step = 250 / n_fft
-    two_sided = _fourier_dataarray(data, np.fft.fftfreq(n_fft, 1 / 250))
-    one_sided = _one_sided_dataarray(data, np.fft.rfftfreq(n_fft, 1 / 250))
     top = float(one_sided.frequency[-1])
     # The lower edge of the last bin's cell: the midpoint of the last two bins.
     last_cell = float(one_sided.frequency[-2] + one_sided.frequency[-1]) / 2
@@ -800,12 +825,7 @@ def test_one_sided_band_power_is_that_of_the_two_sided_coefficients(data, n_fft,
 
     def band_power(coefficients, bands):
         if reduced == "by the wrapper":
-            return fourier_connectivity(
-                coefficients,
-                method="power",
-                frequency_bands=bands,
-                frequency_reduction="integral",
-            )
+            return _integral(coefficients, bands)
         full = fourier_connectivity(coefficients, method="power")
         if reduced == "in a dataset":
             full = xr.Dataset({"power": full})
@@ -841,85 +861,57 @@ def test_one_sided_band_power_is_that_of_the_two_sided_coefficients(data, n_fft,
     )
 
 
-def _integral(coefficients, bands, **kwargs):
-    return fourier_connectivity(
-        coefficients,
-        method="power",
-        frequency_bands=bands,
-        frequency_reduction="integral",
-        **kwargs,
-    )
-
-
 def test_the_refusal_follows_the_last_cell_not_the_last_bin(data):
     """A band that ends inside the last bin's cell without reaching the bin
     still takes part of the cell, and is refused. One that ends on the cell's
     edge is not, also when the edge, written as the last bin less half a
     spacing, rounds one unit in the last place above the midpoint of the last
     two bins (6 samples at 250 Hz). A two-bin grid has a last cell too."""
-    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
+    one_sided, _ = _coefficient_pair(data)
     step = 250 / 90
     top = float(one_sided.frequency[-1])
     inside = (top - step, top - step / 8)  # from the bin before the last
     with pytest.raises(ValueError, match="band 'inside'"):
         _integral(one_sided, {"inside": inside})
 
-    one_sided = _one_sided_dataarray(data[:6], np.fft.rfftfreq(6, 1 / 250))
-    two_sided = _fourier_dataarray(data[:6], np.fft.fftfreq(6, 1 / 250))
-    grid = one_sided.frequency.values
+    pair = _coefficient_pair(data, 6)
+    grid = pair[0].frequency.values
     edge = float(grid[-1]) - 250 / 6 / 2
     assert edge > float(grid[-2] + grid[-1]) / 2
-    below = {"below": (float(grid[1]), edge)}
-    np.testing.assert_allclose(
-        _integral(one_sided, below).values, _integral(two_sided, below).values, rtol=1e-12
-    )
+    _assert_same_integral(*pair, {"below": (float(grid[1]), edge)})
 
-    one_sided = _one_sided_dataarray(data[:2], np.fft.rfftfreq(2, 1 / 250))
-    two_sided = _fourier_dataarray(data[:2], np.fft.fftfreq(2, 1 / 250))
+    pair = _coefficient_pair(data, 2)
     with pytest.raises(ValueError, match=r"band 'top': .*from 62\.5 to 187\.5"):
-        _integral(one_sided, {"top": (100.0, 125.0)}, is_one_sided=True)
-    low = {"low": (0.0, 62.5)}
-    np.testing.assert_allclose(
-        _integral(one_sided, low, is_one_sided=True).values,
-        _integral(two_sided, low).values,
-        rtol=1e-12,
-    )
+        _integral(pair[0], {"top": (100.0, 125.0)}, is_one_sided=True)
+    _assert_same_integral(*pair, {"low": (0.0, 62.5)})
 
 
-def test_decimation_that_drops_the_last_bin_leaves_nothing_to_refuse(data):
-    """The 46 bins of 90 samples decimated by 2 end on bin 44: the last bin
-    kept is an interior bin of the computed grid, whatever the FFT length, and
-    its cell is integrated as the two-sided coefficients' is. Decimated by 3
-    or 5 they still end on bin 45, whose cell is not known."""
-    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
-    two_sided = _fourier_dataarray(data[:90], np.fft.fftfreq(90, 1 / 250))
-    bands = {"all": (0.0, 125.0), "top": (120.0, 125.0)}
-    np.testing.assert_allclose(
-        _integral(one_sided, bands, frequency_decimation=2).values,
-        _integral(two_sided, bands, frequency_decimation=2).values,
-        rtol=1e-12,
-    )
-    for frequency_decimation in (3, 5):
+@pytest.mark.parametrize(
+    ("n_fft", "frequency_range", "frequency_decimation", "keeps_last_bin"),
+    [
+        (90, None, 2, False),
+        (90, None, 3, True),
+        (90, None, 5, True),
+        (40, (12.5, 125), 3, True),
+        (40, (6.25, 125), 2, False),
+    ],
+)
+def test_decimation_that_drops_the_last_bin_leaves_nothing_to_refuse(
+    data, n_fft, frequency_range, frequency_decimation, keeps_last_bin
+):
+    """The last bin kept is then an interior bin of the computed grid, whatever
+    the FFT length. Decimation starts at the first bin of ``frequency_range``:
+    of the 46 bins of 90 samples every 2nd ends on bin 44, and every 3rd or 5th
+    on bin 45; of the 21 of 40 samples every 3rd from bin 2 ends on bin 20, and
+    every 2nd from bin 1 on bin 19."""
+    pair = _coefficient_pair(data, n_fft)
+    bands = {"all": (0.0, 125.0), "top": (106.0, 123.0)}
+    kwargs = {"frequency_range": frequency_range, "frequency_decimation": frequency_decimation}
+    if keeps_last_bin:
         with pytest.raises(ValueError, match="bands 'all', 'top'"):
-            _integral(one_sided, bands, frequency_decimation=frequency_decimation)
-
-
-def test_decimation_from_a_range_s_first_bin_finds_the_computed_last_bin(data):
-    """Decimation starts at the first bin of ``frequency_range``, so whether it
-    keeps the computed grid's last bin depends on the range: of the 21 bins of
-    40 samples at 200 Hz, every 3rd from bin 2 ends on bin 20, and every 2nd
-    from bin 1 on bin 19."""
-    one_sided = _one_sided_dataarray(data[:40], np.fft.rfftfreq(40, 1 / 200))
-    two_sided = _fourier_dataarray(data[:40], np.fft.fftfreq(40, 1 / 200))
-    bands = {"top": (20.0, 100.0)}
-    with pytest.raises(ValueError, match="band 'top'"):
-        _integral(one_sided, bands, frequency_range=(10, 100), frequency_decimation=3)
-    ends_below = {"frequency_range": (5, 100), "frequency_decimation": 2}
-    np.testing.assert_allclose(
-        _integral(one_sided, bands, **ends_below).values,
-        _integral(two_sided, bands, **ends_below).values,
-        rtol=1e-12,
-    )
+            _integral(pair[0], bands, **kwargs)
+    else:
+        _assert_same_integral(*pair, bands, **kwargs)
 
 
 def test_log_spaced_one_sided_frequencies_are_integrated_to_the_last(data):
@@ -970,7 +962,7 @@ def test_bins_selected_from_an_fft_still_have_an_unknown_last_cell(data, dropped
     """Dropping bins leaves an uneven grid whose last bin can still be the
     Nyquist bin: in the coefficients given (24 is line noise), reduced by the
     wrapper, also decimated to every other bin left, or afterward."""
-    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
+    one_sided, _ = _coefficient_pair(data)
     kept = np.setdiff1d(np.arange(46), dropped)
     bands = {"top": (110.0, 125.0)}
     uneven = one_sided.isel(frequency=kept)
@@ -991,7 +983,7 @@ def test_bins_selected_from_an_fft_still_have_an_unknown_last_cell(data, dropped
 def test_a_record_of_even_spacing_outlasts_a_selection(data, container):
     """The bins kept do not look like an FFT's, but the result records, on the
     variable or on the Dataset, that they were."""
-    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
+    one_sided, _ = _coefficient_pair(data)
     result = fourier_connectivity(
         one_sided, method=["power"] if container == "stripped variables" else "power"
     )
@@ -1006,14 +998,9 @@ def test_a_record_of_even_spacing_outlasts_a_selection(data, container):
 
 def test_a_frequency_range_keeps_a_band_out_of_the_last_cell(data):
     """The band is limited to the range before its last cell is judged."""
-    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
-    two_sided = _fourier_dataarray(data[:90], np.fft.fftfreq(90, 1 / 250))
+    one_sided, two_sided = _coefficient_pair(data)
     bands = {"wide": (20.0, 125.0)}
-    np.testing.assert_allclose(
-        _integral(one_sided, bands, frequency_range=(10, 100)).values,
-        _integral(two_sided, bands, frequency_range=(10, 100)).values,
-        rtol=1e-12,
-    )
+    _assert_same_integral(one_sided, two_sided, bands, frequency_range=(10, 100))
     with pytest.raises(ValueError, match="band 'wide'"):
         _integral(one_sided, bands, frequency_range=(10, 125))
 
@@ -1110,8 +1097,7 @@ def test_only_an_unknown_last_cell_s_integral_is_refused(data):
     """A mean takes the last bin as any other; a measure without an integral,
     or a grid of one bin, is refused as such; and one variable without a
     record is enough in a Dataset."""
-    one_sided = _one_sided_dataarray(data[:90], np.fft.rfftfreq(90, 1 / 250))
-    two_sided = _fourier_dataarray(data[:90], np.fft.fftfreq(90, 1 / 250))
+    one_sided, two_sided = _coefficient_pair(data)
     bands = {"top": (100.0, 125.0)}
     mean_of_one, mean_of_two = (
         fourier_connectivity(coefficients, method="power", frequency_bands=bands)
@@ -1156,31 +1142,6 @@ def test_a_dataset_s_own_record_is_not_a_guess_for_its_variables(data):
         frequency_band_reduce(dataset, {"top": (10.0, 125.0)}, frequency_reduction="integral")
 
 
-def test_a_real_last_coefficient_does_not_show_an_even_length():
-    """Nine-sample impulses have real coefficients at every frequency, the last
-    one at 4 Hz, below a Nyquist of 4.5 Hz: a real last bin is not a Nyquist
-    bin. Nothing is recorded for them, and the band that takes the last cell,
-    which the two-sided coefficients put at half that cell's power, is
-    refused."""
-    data = np.zeros((9, 5, 1))
-    data[0, :, 0] = np.arange(1.0, 6.0)
-    one_sided = _one_sided_dataarray(data, np.fft.rfftfreq(9, 1 / 9))
-    assert not one_sided.values.imag.any()
-    request = {
-        "method": "power",
-        "frequency_bands": {"top": (3.5, 4.0)},
-        "frequency_reduction": "integral",
-    }
-    assert "nyquist_frequency" not in fourier_connectivity(one_sided, method="power").attrs
-    with pytest.raises(ValueError, match=r"band 'top': .*records no Nyquist frequency"):
-        fourier_connectivity(one_sided, **request)
-    two_sided = fourier_connectivity(
-        _fourier_dataarray(data, np.fft.fftfreq(9, 1 / 9)), **request
-    )
-    density = fourier_connectivity(one_sided, method="power").isel(frequency=-1)
-    np.testing.assert_allclose(two_sided.values.ravel(), density.values.ravel() * 0.5)
-
-
 @pytest.mark.parametrize(
     ("n_fft", "first_bin"),
     [(90, 0), (89, 0), (2, 0), (3, 0), (1, 0), (90, 2)],
@@ -1189,13 +1150,17 @@ def test_a_real_last_coefficient_does_not_show_an_even_length():
 def test_one_sided_coefficients_in_hz_record_no_nyquist_frequency(data, n_fft, first_bin):
     """Whatever their length and their last bin, one-sided coefficients given
     in Hz state no rate and no FFT length, so no Nyquist frequency is
-    recorded for them."""
-    one_sided = _one_sided_dataarray(data[:n_fft], np.fft.rfftfreq(n_fft, 1 / 250))
-    result = fourier_connectivity(
-        one_sided.isel(frequency=slice(first_bin, None)), method="power", is_one_sided=True
-    )
-    assert "nyquist_frequency" not in result.attrs
-    assert "sampling_frequency" not in result.attrs
+    recorded for them. Nor does a real last coefficient show an even length:
+    those of an impulse are real at every frequency."""
+    impulse = np.zeros_like(data)
+    impulse[0] = data[0]
+    for signal in (data, impulse):
+        one_sided, _ = _coefficient_pair(signal, n_fft)
+        result = fourier_connectivity(
+            one_sided.isel(frequency=slice(first_bin, None)), method="power", is_one_sided=True
+        )
+        assert "nyquist_frequency" not in result.attrs
+        assert "sampling_frequency" not in result.attrs
 
 
 def test_one_sided_coefficients_on_a_normalized_grid_are_integrated(data):
@@ -1209,12 +1174,7 @@ def test_one_sided_coefficients_on_a_normalized_grid_are_integrated(data):
         density = fourier_connectivity(coefficients, method="power")
         assert density.attrs["nyquist_frequency"] == 0.5
         top = float(density.frequency[-1])
-        band_power = fourier_connectivity(
-            coefficients,
-            method="power",
-            frequency_bands={"top": (top - 0.5 / n_fft, top)},
-            frequency_reduction="integral",
-        )
+        band_power = _integral(coefficients, {"top": (top - 0.5 / n_fft, top)})
         np.testing.assert_allclose(
             band_power.sel(band="top").values,
             density.isel(frequency=-1).values / n_fft * (0.5 if n_fft % 2 else 1.0),
