@@ -111,7 +111,8 @@ def _may_be_fft_bins(frequencies: NDArray[np.floating]) -> bool:
     every step between neighbours is a whole number of the smallest one. The
     steps of other grids, a wavelet transform's log-spaced frequencies say, are
     not. A few such frequencies can pass for an FFT's (10, 20, 40 and 80 Hz),
-    and an FFT's bins thinned until no two neighbours are left can fail to.
+    and an FFT's bins thinned until no two neighbours are left, or rounded to
+    more than a tenth of their spacing, can fail to.
 
     Parameters
     ----------
@@ -547,10 +548,10 @@ def _requests_two_sided_density(settings: Mapping[str, Any]) -> bool:
     return "one_sided" in settings and not _validated_flag("one_sided", settings["one_sided"])
 
 
-def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float) -> None:
-    """Refuse ``frequency_bands`` for ``delay`` thinned by ``frequency_resolution``.
+def _delay_bands_message(frequency_resolution: float, frequency_spacing: float) -> str:
+    """Why ``frequency_bands`` cannot reduce ``delay`` thinned by ``frequency_resolution``.
 
-    For ``Connectivity.jackknife``, before any measure is computed. With a
+    The refusal of ``Connectivity.jackknife``. With a
     ``frequency_resolution`` wider than the ``frequency_spacing`` of its bins,
     ``delay`` keeps one bin per resolution of each pair's run of significant
     bins and leaves the bins between NaN, and a band with a NaN bin is NaN:
@@ -558,17 +559,15 @@ def _check_bands_of_delay(frequency_resolution: float, frequency_spacing: float)
     bands, with the request's other measures.) A resolution of at most the
     spacing keeps every bin and is no different from none.
     """
-    msg = (
+    return (
         "frequency_bands cannot reduce delay computed with frequency_resolution="
         f"{frequency_resolution!r} on bins {frequency_spacing!r} apart: delay then "
         "keeps one bin per frequency_resolution and leaves the bins between them "
         "NaN, and a band with a NaN bin is NaN, so every band of more than one "
         "bin would be. Omit frequency_resolution to reduce delay to bands, or "
-        "omit frequency_bands "
-        "and summarize the bins delay keeps yourself (np.nanmean over the "
-        "frequency axis, say)."
+        "omit frequency_bands and summarize the bins delay keeps yourself "
+        "(np.nanmean over the frequency axis, say)."
     )
-    raise ValueError(msg)
 
 
 def _frequency_reduced_message(operation: str, methods: Sequence[str]) -> str:
