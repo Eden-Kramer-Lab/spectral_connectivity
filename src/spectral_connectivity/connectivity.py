@@ -58,6 +58,7 @@ from spectral_connectivity.statistics import (
     _MIN_JACKKNIFE_REPLICATES,
     JackknifeResult,
     SurrogateTestResult,
+    _identity,
     _jackknife_interval,
     _normalized_axes,
     _surrogate_statistic,
@@ -559,11 +560,6 @@ class _LeaveOutUnits(NamedTuple):
         return {"trial": "trials", "taper": "observations", "segment": "segments"}[self.kind]
 
 
-def _unreduced(values: NDArray[np.floating]) -> NDArray[np.floating]:
-    """``jackknife``'s band reduction without ``frequency_bands``: none."""
-    return values
-
-
 def _refused_for_exact_spectrum(
     reason: _ExactSpectrumRefusal,
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
@@ -953,6 +949,15 @@ def _nearest_bin_gap(grid: NDArray[np.float64]) -> NDArray[np.float64]:
     return gap
 
 
+def _on_bound_allowance(gap: Any, values: Any, bound: Any) -> Any:
+    """How far a frequency may be from ``bound`` and still lie on it.
+
+    A millionth of the ``gap`` to the nearest bin, plus the rounding of the
+    ``values`` and of the bound in their stored precision.
+    """
+    return _GRID_SPACING_RTOL * gap + 2 * _last_place(values) + 2 * _last_place(bound)
+
+
 def _bins_on_bounds(values: NDArray[Any], bounds: Sequence[Any]) -> list[NDArray[np.bool_]]:
     """Which frequency bins lie on each bound, by the rule of :func:`_frequency_interval_mask`.
 
@@ -969,9 +974,9 @@ def _bins_on_bounds(values: NDArray[Any], bounds: Sequence[Any]) -> list[NDArray
         One mask per bound.
     """
     grid = values.astype(np.float64)
-    grid_allowance = _GRID_SPACING_RTOL * _nearest_bin_gap(grid) + 2 * _last_place(values)
+    gap = _nearest_bin_gap(grid)
     return [
-        np.abs(grid - float(bound)) <= grid_allowance + 2 * _last_place(bound)
+        np.abs(grid - float(bound)) <= _on_bound_allowance(gap, values, bound)
         for bound in bounds
     ]
 
@@ -3403,7 +3408,7 @@ class Connectivity:
                 "leave-one-out intervals over them are invalid. For an interval on "
                 "the same averaged measure, "
             )
-            if expectation_type == "trials_tapers" and n_trials >= 3:
+            if expectation_type == "trials_tapers" and n_trials >= _MIN_JACKKNIFE_REPLICATES:
                 msg += (
                     "pass leave_out='trial', which leaves out whole trials and is "
                     "valid with correlated tapers, or "
@@ -3429,7 +3434,7 @@ class Connectivity:
                 "the band interval is too narrow (see the Notes of "
                 "Connectivity.jackknife). "
             )
-            if n_trials < 3:
+            if n_trials < _MIN_JACKKNIFE_REPLICATES:
                 return msg + (
                     "Leaving out whole trials (leave_out='trial') needs at least 3, "
                     f"and these data have {n_trials}. {no_band_jackknife(units.n_units)} "
@@ -3456,11 +3461,9 @@ class Connectivity:
                 ": an interval over n trials has n - 1 degrees of freedom, so 2 "
                 "trials give a critical value near 13 and 1 trial gives none."
             )
-            if leave_out != "trial":
-                return msg + " Collect at least 3 trials for an interval."
             alternative = self._leave_out_units("observation")
             alternative_problem = self._leave_out_problem(alternative, band_statistic)
-            if alternative.kind != "trial" and alternative_problem is None:
+            if alternative_problem is None:
                 return msg + (
                     f" Pass leave_out='observation' to leave out one "
                     f"{'segment' if alternative.kind == 'segment' else 'trial-taper observation'} "
@@ -3475,6 +3478,44 @@ class Connectivity:
             "degenerate (a zero standard error, or NaN under a "
             "variance-stabilizing transform such as the coherence default)."
         )
+
+    def _unit_is_valid(
+        self, observation_weights: BackendArray, unit_axis: int
+    ) -> NDArray[np.bool_]:
+        """Which of ``jackknife``'s units each kept bin has.
+
+        Shape ``(n_units, *kept observation axes)``: a unit counts in a bin if
+        it has a nonzero weight at any frequency there. Leaving out a unit a
+        bin never had removes nothing there, so that replicate does not count
+        in the bin.
+        """
+        positive = observation_weights[..., 0] > 0
+        if self.expectation_type == "trials_tapers":
+            # The unit is a whole trial, kept in a bin if any of its
+            # tapers is.
+            positive = xp.any(positive, axis=2, keepdims=True)
+        present = xp.any(positive, axis=-1)
+        # A frequency keeping only some of a bin's units would need its own
+        # replicates and count; one keeping none is NaN there anyway.
+        if not bool(
+            xp.all(
+                (positive == present[..., xp.newaxis])
+                | ~xp.any(positive, axis=unit_axis, keepdims=True)
+            )
+        ):
+            msg = (
+                "jackknife needs observation_weights that drop the same "
+                "observations at every frequency of a bin (or all of them), as "
+                "Multitaper(artifact_samples=...) and MorletWavelet(edge_mode='nan') "
+                "do; these drop an observation at some frequencies only, which "
+                "would give those frequencies a different count of replicates. "
+                "Compute the interval one frequency at a time, or zero an "
+                "observation's weight at every frequency."
+            )
+            raise ValueError(msg)
+        if self.expectation_type == "trials_tapers":
+            present = present[:, :, 0]
+        return to_numpy(xp.moveaxis(present, unit_axis, 0))
 
     def _jackknife_band_reducer(
         self,
@@ -3976,9 +4017,9 @@ class Connectivity:
                 "expectation_type='trials_tapers' to average trials and leave one "
                 "out"
             )
-            kind = self._leave_out_units("observation").kind
-            if frequency_bands is None or kind != "taper":
-                msg += f", or pass leave_out='observation' to leave out one {kind}"
+            alternative = self._leave_out_units("observation")
+            if self._leave_out_problem(alternative, frequency_bands is not None) is None:
+                msg += f", or pass leave_out='observation' to leave out one {alternative.kind}"
             msg += "."
             raise ValueError(msg)
         method, measure = self._resampled_measure(method, "jackknife")
@@ -4021,57 +4062,24 @@ class Connectivity:
                     observation_weights.shape[3],
                     1,
                 )
-        # Where zero weights drop observations, which units each kept bin has:
-        # (n_units, *kept observation axes), a unit counting in a bin if it has
-        # a nonzero weight at any frequency there. Leaving out a unit a bin
-        # never had removes nothing there, so that replicate does not count
-        # in the bin.
+        omitted_units = np.arange(units.n_units)
         unit_is_valid = None
         if observation_weights is not None:
-            positive = observation_weights[..., 0] > 0
-            if leave_out == "trial" and self.expectation_type == "trials_tapers":
-                # The unit is a whole trial, kept in a bin if any of its
-                # tapers is.
-                positive = xp.any(positive, axis=2, keepdims=True)
-            present = xp.any(positive, axis=-1)
-            # A frequency keeping only some of a bin's units would need its own
-            # replicates and count; one keeping none is NaN there anyway.
-            if not bool(
-                xp.all(
-                    (positive == present[..., xp.newaxis])
-                    | ~xp.any(positive, axis=observation_axis, keepdims=True)
+            unit_is_valid = self._unit_is_valid(observation_weights, units.axis)
+            # The raw count was checked above; these are the units kept anywhere.
+            n_valid = int(unit_is_valid.sum(axis=0).max())
+            if n_valid < _MIN_JACKKNIFE_REPLICATES:
+                raise ValueError(
+                    self._leave_out_message(
+                        "count", units, leave_out, band_statistic, n_valid=n_valid
+                    )
                 )
-            ):
-                msg = (
-                    "jackknife needs observation_weights that drop the same "
-                    "observations at every frequency of a bin (or all of them), as "
-                    "Multitaper(artifact_samples=...) and MorletWavelet(edge_mode='nan') "
-                    "do; these drop an observation at some frequencies only, which "
-                    "would give those frequencies a different count of replicates. "
-                    "Compute the interval one frequency at a time, or zero an "
-                    "observation's weight at every frequency."
-                )
-                raise ValueError(msg)
-            if self.expectation_type == "trials_tapers":
-                present = present[:, :, 0]
-            present = to_numpy(xp.moveaxis(present, observation_axis, 0))
-            if not present.all():
-                unit_is_valid = present
-        # The raw count was checked above; these are the units kept anywhere.
-        if (
-            unit_is_valid is not None
-            and (n_valid := int(unit_is_valid.sum(0).max())) < _MIN_JACKKNIFE_REPLICATES
-        ):
-            raise ValueError(
-                self._leave_out_message(
-                    "count", units, leave_out, band_statistic, n_valid=n_valid
-                )
-            )
-        omitted_units: Sequence[int] = range(n_observations)
-        if unit_is_valid is not None:
             omitted_units = np.flatnonzero(
-                unit_is_valid.reshape(n_observations, -1).any(axis=1)
-            ).tolist()
+                unit_is_valid.reshape(units.n_units, -1).any(axis=1)
+            )
+            unit_is_valid = unit_is_valid[omitted_units]
+            if unit_is_valid.all():
+                unit_is_valid = None
 
         full_estimate = _real_array_result(
             measure(**method_kwargs),
@@ -4082,7 +4090,7 @@ class Connectivity:
                 "pairwise measure; group measures are not resampled yet."
             ),
         )
-        reduce_to_bands: Callable[[NDArray[np.floating]], NDArray[np.floating]] = _unreduced
+        reduce_to_bands: Callable[[NDArray[np.floating]], NDArray[np.floating]] = _identity
         if band_reducer is not None:
             frequency_axis = self._frequency_axis(method, full_estimate.ndim)
             if (
@@ -4145,19 +4153,17 @@ class Connectivity:
                 resolved_transformation = "identity"
         else:
             resolved_transformation = transformation
+        # Free the last replicate's coefficients and cached matrices.
+        del subset, subset_weights, replicate_connectivity, replicate
         leave_one_out = np.stack(replicates, axis=0)
         # The stack is a copy: free the list before the interval's temporaries.
         replicates.clear()
         replicate_is_valid = None
-        if unit_is_valid is not None and not unit_is_valid[omitted_units].all():
+        if unit_is_valid is not None:
             # Each bin's replicates lead the measure's own axes.
-            kept_shape = unit_is_valid.shape[1:]
-            replicate_is_valid = unit_is_valid[omitted_units].reshape(
-                (
-                    len(omitted_units),
-                    *kept_shape,
-                    *(1,) * (full_estimate.ndim - len(kept_shape)),
-                )
+            n_measure_axes = leave_one_out.ndim - unit_is_valid.ndim
+            replicate_is_valid = unit_is_valid.reshape(
+                (*unit_is_valid.shape, *(1,) * n_measure_axes)
             )
         result = _jackknife_interval(
             full_estimate,
@@ -5131,13 +5137,9 @@ class Connectivity:
             return tested, np.broadcast_to(np.intp(n_units), estimate.shape)
         valid_units_per_freq = self._surrogate_unit_counts(unit_axes)
         n_nonnegative = valid_units_per_freq.shape[-1]
-        dims = self._result_dims(method, estimate.ndim)
-        band_summed = dims is not None and "frequency" not in dims
-        frequency_axis = (
-            dims.index("frequency")
-            if dims is not None and not band_summed
-            else len(self._kept_observation_axes)
-        )
+        located = self._frequency_axis(method, estimate.ndim)
+        band_summed = located is None
+        frequency_axis = len(self._kept_observation_axes) if located is None else located
         per_frequency = (
             not band_summed
             and estimate.ndim >= frequency_axis + 3

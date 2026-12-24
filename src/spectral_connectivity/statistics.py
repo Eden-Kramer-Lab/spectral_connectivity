@@ -714,8 +714,7 @@ def _jackknife_interval(
     n_replicates = replicates.shape[0]
     # As the result records it: float32 arithmetic would give another interval.
     confidence_level = float(confidence_level)
-    given_replicate_is_valid = replicate_is_valid
-    counted = True if replicate_is_valid is None else replicate_is_valid
+    counted: Any = True if replicate_is_valid is None else replicate_is_valid
     if transformation == "identity":
         transformed_estimate = estimate
         transformed_replicates = replicates
@@ -771,15 +770,12 @@ def _jackknife_interval(
     else:
         # Unwrap every replicate onto the branch nearest the full estimate.
         transformed_estimate = estimate
-        transformed_replicates = estimate + np.angle(np.exp(1j * (replicates - estimate)))
+        transformed_replicates = estimate + _wrap_phase(replicates - estimate)
         inverse = _wrap_phase
         derivative = np.ones_like(estimate)
 
     counts: Any = n_replicates
-    if replicate_is_valid is None:
-        replicate_mean = np.mean(transformed_replicates, axis=0)
-        squared_deviations = np.sum((transformed_replicates - replicate_mean) ** 2, axis=0)
-    else:
+    if replicate_is_valid is not None:
         n_valid = np.sum(replicate_is_valid, axis=0)
         threshold = min(_MIN_JACKKNIFE_REPLICATES, n_replicates)
         too_few = n_valid < threshold
@@ -792,18 +788,13 @@ def _jackknife_interval(
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
             )
-        if too_few.any():
-            replicate_is_valid = replicate_is_valid & ~too_few
-        valid = np.broadcast_to(replicate_is_valid, replicates.shape)
-        counts = np.sum(replicate_is_valid, axis=0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            replicate_mean = (
-                np.sum(np.where(valid, transformed_replicates, 0.0), axis=0) / counts
-            )
-            squared_deviations = np.sum(
-                np.where(valid, (transformed_replicates - replicate_mean) ** 2, 0.0), axis=0
-            )
+        counted = replicate_is_valid & ~too_few
+        counts = np.where(too_few, 0, n_valid)
     with np.errstate(invalid="ignore", divide="ignore"):
+        replicate_mean = np.sum(transformed_replicates, axis=0, where=counted) / counts
+        squared_deviations = np.sum(
+            (transformed_replicates - replicate_mean) ** 2, axis=0, where=counted
+        )
         bias_corrected_transformed = (
             counts * transformed_estimate - (counts - 1) * replicate_mean
         )
@@ -829,7 +820,7 @@ def _jackknife_interval(
         confidence_level=confidence_level,
         replicates=replicates,
         interval_center=interval_center,
-        replicate_is_valid=given_replicate_is_valid,
+        replicate_is_valid=replicate_is_valid,
     )
 
 

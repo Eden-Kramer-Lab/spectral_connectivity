@@ -16,11 +16,10 @@ from spectral_connectivity._measure_registry import (
 )
 from spectral_connectivity._provenance import _canonical_json, _with_frequency_grid_metadata
 from spectral_connectivity.connectivity import (
-    _GRID_SPACING_RTOL,
     _bins_on_bounds,
     _frequency_interval_mask,
     _FrequencySelection,
-    _last_place,
+    _on_bound_allowance,
 )
 from spectral_connectivity.utils import (
     _validated_flag,
@@ -156,12 +155,11 @@ def _refuse_bands_in_the_last_cell(
         What to do instead of ending the band below the cell, for the message.
     """
     spacing = float(frequencies[-1] - frequencies[-2])
-    allowance = _GRID_SPACING_RTOL * spacing + 2 * float(_last_place(frequencies[-1]))
     reaching = [
         name
         for name, (low, high) in frequency_bands.items()
         if _band_integration_weights(frequencies, low, high, None, kept)[-1]
-        > allowance + 2 * float(_last_place(high))
+        > _on_bound_allowance(spacing, frequencies[-1], high)
     ]
     if not reaching:
         return
@@ -265,8 +263,7 @@ def _band_masks(
 
     The one validation of ``frequency_bands`` and ``frequency_reduction`` for
     :func:`frequency_band_reduce`, the wrappers, and
-    ``Connectivity.jackknife`` (an integral also needs
-    :func:`_require_bin_widths`). Each band's bins are those
+    ``Connectivity.jackknife``. Each band's bins are those
     :func:`_frequency_interval_mask` places in ``[low, high]``, both endpoints
     included, among the bins ``kept`` selects (every bin without it).
 
@@ -319,23 +316,14 @@ def _band_masks(
         mask = np.zeros(frequencies.shape, dtype=bool)
         mask[in_range] = kept_mask
         band_masks_and_bounds.append((mask, band_bounds))
-    return band_masks_and_bounds
-
-
-def _require_bin_widths(
-    frequencies: NDArray[np.floating], frequency_reduction: str, kept: _KeptBins | None
-) -> None:
-    """Refuse an integral over a grid of one bin (of the bins ``kept`` selects).
-
-    A bin's width is the distance to its neighbours.
-    """
-    n_bins = frequencies.size if kept is None else np.count_nonzero(kept[0])
-    if frequency_reduction == "integral" and n_bins < 2:
+    # A bin's width is the distance to its neighbours.
+    if frequency_reduction == "integral" and np.count_nonzero(in_range) < 2:
         msg = (
             "frequency_reduction='integral' needs at least two frequency bins to "
             "know their widths."
         )
         raise ValueError(msg)
+    return band_masks_and_bounds
 
 
 def _band_reduction(
@@ -488,8 +476,7 @@ def _band_reducer(
     The one implementation of band reduction, for
     :func:`frequency_band_reduce`, the wrappers, and
     ``Connectivity.jackknife``: the request is checked by
-    :func:`_band_masks`, :func:`_require_bin_widths` and
-    :func:`_band_reduction` before anything is computed.
+    :func:`_band_masks` and :func:`_band_reduction` before anything is computed.
 
     Parameters
     ----------
@@ -514,7 +501,6 @@ def _band_reducer(
     band_masks_and_bounds = _band_masks(
         frequencies, frequency_bands, frequency_reduction=frequency_reduction, kept=kept
     )
-    _require_bin_widths(frequencies, frequency_reduction, kept)
     reduction = _band_reduction(
         measure, frequency_reduction, circular=circular, units=units, is_complex=is_complex
     )
@@ -632,7 +618,6 @@ def _reduce_frequency_bands(
         # Discard them first: one left on a Dataset would take precedence over
         # the per-band coordinate of each reduced variable.
         result = result.drop_vars(discarded)
-    _require_bin_widths(frequencies, frequency_reduction, kept)
 
     def _reduce_dataarray(data: xr.DataArray) -> xr.DataArray:
         measure = str(data.attrs.get("measure", "" if data.name is None else data.name))
