@@ -1294,10 +1294,13 @@ class Connectivity:
         Different tapers' coefficients are correlated across nearby
         frequencies and segments' are not, so :meth:`jackknife` with
         ``frequency_bands`` leaves out one observation at a time only when
-        this is ``True``. The default takes them as tapers. For segments that
-        overlap by more than half, pass
-        ``observations_are_independent=False`` too: they are correlated, and
-        leaving them out one at a time gives too narrow an interval.
+        this is ``True``. The default takes them as tapers. Pass
+        ``observations_are_independent=False`` too for overlapping segments
+        that are correlated: leaving them out one at a time gives too narrow
+        an interval. Hann-windowed segments (``Welch``'s) may overlap by up to
+        half; segments with a flat (boxcar) window should not overlap (in
+        simulation a 95% interval covered 90% at an overlap of a quarter and
+        85% at a half).
     half_bandwidth : float, optional
         Half-width of the transform's spectral smoothing, in the units of
         ``frequencies`` (``frequency_resolution / 2`` for ``Multitaper``,
@@ -3387,9 +3390,9 @@ class Connectivity:
             "If the observations are segments of each trial in time instead "
             "(Welch), build with Connectivity.from_transform(Welch(...)), or pass "
             "observations_are_time_segments=True to Connectivity, to leave out "
-            "one segment at a time. Segments overlapping by more than half are "
-            "correlated: pass observations_are_independent=False too, and leave "
-            "out trials."
+            "one segment at a time. Segments that overlap by more than half with "
+            "a Hann window, or at all with a flat one, are correlated: pass "
+            "observations_are_independent=False too, and leave out trials."
         )
 
         def no_band_jackknife(n_tapers_left_out: int) -> str:
@@ -3703,9 +3706,11 @@ class Connectivity:
             independent, but not the tapers within one, so it is allowed when
             ``observations_are_independent`` is ``False``.
 
-            A statistic over several frequencies (``frequency_bands``, or one
-            computed from ``JackknifeResult.replicates``) should not leave out
-            tapers; see Notes.
+            A statistic over several frequencies (``frequency_bands``,
+            ``phase_slope_index``, or one computed from
+            ``JackknifeResult.replicates``) should not leave out tapers; see
+            Notes. ``phase_slope_index`` refuses it when there are at least 3
+            trials to leave out instead.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
             is Student t with ``n_replicates - 1`` degrees of freedom.
@@ -3766,7 +3771,9 @@ class Connectivity:
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
-            :func:`~spectral_connectivity.statistics.jackknife_confidence_interval`.
+            :func:`~spectral_connectivity.statistics.jackknife_confidence_interval`
+            (a mean, difference, ratio or slope, not a maximum or the frequency
+            of a peak; see Notes).
             They take ``n_replicates`` times the memory of the estimate, so
             they are dropped unless asked for. Where observation weights drop
             a unit from some bins, pass ``JackknifeResult.replicate_is_valid``
@@ -3774,12 +3781,13 @@ class Connectivity:
         interval_center : {"estimate", "bias_corrected"}, default="estimate"
             Where the interval is centered, on the transformed scale: on the
             estimate, or on the jackknife's bias-corrected estimate (the
-            ``bias_corrected`` field), with the same half-width. Measures such
-            as coherence and spectral Granger are too high on average with few
-            trials, and ``"bias_corrected"`` shifts the interval by the
-            jackknife's estimate of that error. Use it for band means and
-            integrals of such measures, not at single frequencies or for band
-            maxima; see Notes. Its bounds are clipped into the measure's value
+            ``bias_corrected`` field), with the same half-width. Coherence,
+            the phase-locking value, partial coherence and spectral Granger
+            are too high on average with few trials, and ``"bias_corrected"``
+            shifts the interval by the jackknife's estimate of that error. Use
+            it for band means of those measures; keep the default at single
+            frequencies and for band means of power, phase and imaginary
+            coherence. See Notes. Its bounds are clipped into the measure's value
             range (e.g. ``[0, inf)`` for spectral Granger).
         **method_kwargs
             Keyword arguments forwarded to ``method`` on every replicate.
@@ -3839,6 +3847,9 @@ class Connectivity:
             spacing, an ``"integral"`` band that may reach the Nyquist bin of
             one-sided coefficients (see ``frequency_reduction``), and leaving
             out tapers of the same samples (see Notes).
+
+            For ``phase_slope_index`` leaving out tapers when the expectation
+            averages at least 3 trials: pass ``leave_out="trial"``.
         TypeError
             If the measure is complex or returns several arrays, or
             ``keep_replicates`` is not a bool.
@@ -3846,7 +3857,9 @@ class Connectivity:
         Warns
         -----
         UserWarning
-            If bins keep fewer than 3 units; if the measure is undefined (NaN)
+            If the phases of a band's bins are spread around the circle, so
+            that their circular mean does not describe them (see Notes); if
+            bins keep fewer than 3 units; if the measure is undefined (NaN)
             without one of the units, which makes the interval NaN; if a
             bias-corrected interval lay wholly outside the measure's range; if
             the interval of a phase covers the whole circle; if a coherence is
@@ -3881,6 +3894,15 @@ class Connectivity:
         reuse the full-sample Thomson weights (the adaptive weights are not
         recomputed for each reduced taper set), so the interval is an
         approximation in that case.
+
+        The interval is for the value the estimator has on average with these
+        tapers and this window: the measure of the spectrum smoothed over the
+        taper bandwidth, not of the true spectrum. Near a peak narrower than
+        that bandwidth it can miss the true value, more often the more trials
+        there are: at a sharp peak, with 20 trials, a 95% interval held the
+        power of the smoothed spectrum in 95% of simulated datasets and the
+        true power in 63%. ``interval_center="bias_corrected"`` does not
+        remove this smoothing.
 
         The interval describes the size of a measure; it is not a test that
         the measure differs from 0. Monte Carlo coverage of the default
@@ -3925,27 +3947,69 @@ class Connectivity:
         or 4 trials, 13-20% with 5 and 5-8% with 10, at the same coverage
         (two Monte Carlo runs of 1000-2000 datasets each).
 
-        Band statistics: different tapers' coefficients are uncorrelated at
-        one frequency but correlated 1-3 bins apart (for white noise and
-        NW = 3-4, up to 0.4-0.6 between two tapers), so the tapers of one
-        window are not independent observations of a band. In simulation, a
-        95% interval leaving out one taper at a time covered about 45-80% of
-        band means, which is why ``frequency_bands`` refuses it. Leaving out
-        trials covered 92-96% at moderate or strong coherence, 87% at a weak
-        one (a magnitude-squared coherence of 0.07, with 5 trials), and 69-96%
-        for band maxima. ``Welch`` segments are not correlated that way and
-        may be left out one at a time (about 95% when disjoint, 93% at half
-        overlap).
+        Trials of very different amplitude make the interval of power too
+        narrow, and more trials help little. With trial amplitudes drawn from
+        a lognormal distribution, 95% intervals leaving out trials covered
+        about 90% for a standard deviation of 0.5 in the log amplitude and
+        73-82% for 1, with 3 to 20 trials. In nearly every miss the interval
+        is too low: a sample without one of the rare large trials has both a
+        low estimate and a small standard error, which
+        ``interval_center="bias_corrected"`` does not repair. Coherence is
+        affected less (85-91%).
 
-        ``interval_center="bias_corrected"``: averaging a band shrinks the
-        spread of an estimate but not its bias, so an interval centered on a
-        biased estimate can miss the true value. In simulation with 10 trials,
-        the default covered 45-78% for band-mean spectral Granger and 40-94%
-        for partial coherence, depending on the model and the pair, against
-        92-99% bias-corrected. Keep the default at single frequencies, where
-        it covered 93-100% and the bias-corrected center lowered Granger to
-        87.5-97%, and for band maxima, which it lowered from 93-96% to
-        87.5-94%.
+        Band statistics: different tapers' coefficients are uncorrelated at
+        one frequency but correlated across the taper bandwidth (for white
+        noise and NW = 3-4, up to 0.4-0.6 between two tapers 1-3 bins apart),
+        so the tapers of one window are not independent observations of a
+        band. In simulation, a 95% interval leaving out one taper at a time
+        covered about 40-83% of band means, which is why ``frequency_bands``
+        refuses it. ``Welch`` segments are not correlated that way and may be
+        left out one at a time.
+
+        Averaging a band shrinks the spread of an estimate but not its bias.
+        An interval centered on a biased estimate therefore misses more often
+        the more independent bins the band has: a wider band or a longer
+        window. With 5 trials, leaving out one at a time, 95% intervals for the
+        mean of magnitude-squared coherence over 20-50 Hz covered:
+
+        ==============  ===========  ==========  ==================
+        True coherence  Window       Default     Bias-corrected
+        ==============  ===========  ==========  ==================
+        0.07            1 s          85%         93%
+        0.07            5 s          44-47%      91-93%
+        0.2             1 s          92%         92%
+        0.2             5 s          80%         93-94%
+        0.6             1 s or 5 s   94-95%      95%
+        ==============  ===========  ==========  ==================
+
+        The misses are nearly all intervals that lie above the value.
+
+        ``interval_center="bias_corrected"`` is therefore the choice for band
+        means of coherence, the phase-locking value, partial coherence and
+        spectral Granger. With 10 trials it covered 91-96% for coherence,
+        87-95% for partial coherence and 94-98% for Granger over several
+        models, pairs and windows, where the default covered as little as 74%,
+        19% and 5%. Keep the default for band means of power, where the two are equal,
+        and of phase and imaginary coherence, where the bias-corrected center
+        covered up to 5 points less, and at single frequencies, where it
+        lowered Granger from 93-100% to 87-97%.
+
+        Do not form a jackknife interval of a band's maximum: it covered
+        46-97% with the default center and 80-94% bias-corrected. Nor of the
+        frequency of a peak, which moves in whole bins: in simulation its
+        interval held the true frequency in 80% of datasets, and in about 20%
+        it had zero width at a wrong one, without a warning. The jackknife
+        needs a statistic that changes smoothly with the data, such as a mean,
+        a difference, a ratio or a slope.
+
+        The band mean of ``coherence_phase`` describes the band only if the
+        phase varies little across it. A time lag turns the phase with
+        frequency (by one cycle over ``1 / lag`` Hz), and where it turns more
+        than a full cycle across the band, the circular mean can be opposite
+        to the phase at the band's center, with a narrow interval. A warning
+        says when a band's phases are spread around the circle (a mean
+        resultant length below 0.3). Use narrower bands, or measure the lag
+        with ``phase_slope_index`` or ``delay``.
 
         No band interval is a test for coupling, with either center.
         Averaging a band narrows the interval around an estimate that is
@@ -3959,8 +4023,11 @@ class Connectivity:
         interval clipped to a point on the boundary (``[0, 0]`` for spectral
         Granger, say, with a warning) says nothing about the measure's size.
 
-        ``phase_slope_index``, which fits over ``frequency_range`` itself,
-        covered 93-96% with either ``leave_out``. ``delay`` has not been
+        ``phase_slope_index`` combines the bins of ``frequency_range`` itself.
+        Its interval covered 94-98% leaving out trials. Leaving out tapers of
+        5 or more trials it covered as little as 82% over wide ranges, so it
+        is refused when there are at least 3 trials; for a single trial,
+        leaving out its tapers covered 91-96%. ``delay`` has not been
         measured. For any other statistic over frequencies, use replicates
         from ``leave_out="trial"``.
 
@@ -3977,6 +4044,7 @@ class Connectivity:
         ...     "magnitude_squared_coherence",
         ...     leave_out="trial",
         ...     frequency_bands={"theta": (4, 8), "beta": (13, 30)},
+        ...     interval_center="bias_corrected",  # for band means of coherence
         ... )
         >>> result.estimate.shape  # (n_time, n_bands, n_signals, n_signals)
         (1, 2, 2, 2)

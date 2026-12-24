@@ -165,15 +165,22 @@ Prefer the wrapper's labeled results so you never index these by hand.
   `leave_out="observation"` leaves out tapers (segments, for `Welch`), and
   tapers' coefficients are correlated across nearby frequencies, so the band
   interval is too narrow (see the Notes of `Connectivity.jackknife`), and
-  `frequency_bands` refuses it. A band interval that excludes 0 is not
+  `frequency_bands` refuses it (as `phase_slope_index` does with 3 or more
+  trials). For band means of coherence, `phase_locking_value`,
+  `partial_coherence` and spectral Granger pass
+  `interval_center="bias_corrected"`; keep the default for power, phase and
+  `imaginary_coherence`, and at single frequencies. A band interval that excludes 0 is not
   evidence of coupling: use `Connectivity.surrogate_test`.
-  For another statistic over frequencies, compute it from the replicates of
+  For another statistic over frequencies that changes smoothly with the data
+  (a difference, ratio or slope; not a maximum or the frequency of a peak,
+  whose intervals can be far too narrow without a warning), compute it from the replicates of
   `leave_out="trial"` (`keep_replicates=True`) and pass them to
   `statistics.jackknife_confidence_interval`. Leaving out trials needs at
   least 3. `JackknifeResult.leave_out_unit` says what the replicates left out
   (`"trial"`, `"taper"` or `"segment"`), and where artifacts drop a trial from
   some bins, `replicate_is_valid` marks the replicates that count in each bin
-  (for a statistic of several bins, pass the elementwise OR of their masks).
+  (for a statistic of several bins, pass the elementwise OR of their masks,
+  and check that each bin has at least 3).
 
   ```python
   >>> from spectral_connectivity import Connectivity, Multitaper
@@ -181,7 +188,7 @@ Prefer the wrapper's labeled results so you never index these by hand.
   ...     Multitaper(time_series, sampling_frequency=500, time_halfbandwidth_product=2)
   ... ).jackknife(
   ...     "magnitude_squared_coherence", leave_out="trial", frequency_bands={"theta": (4, 8)},
-  ...     keep_replicates=True,
+  ...     interval_center="bias_corrected", keep_replicates=True,
   ... )
   >>> banded.estimate.shape  # (n_time_windows, n_bands, n_signals, n_signals)
   (1, 1, 2, 2)

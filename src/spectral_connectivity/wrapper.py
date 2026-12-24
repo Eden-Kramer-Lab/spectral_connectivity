@@ -313,7 +313,10 @@ def frequency_band_reduce(
     bands such as ``(4, 8)`` and ``(8, 12)`` both average a bin lying at
     exactly 8 Hz. Phase is treated specially: a
     ``coherence_phase`` result uses a circular mean, while complex-valued
-    measures use their ordinary complex (vector) mean.
+    measures use their ordinary complex (vector) mean. The circular mean
+    describes a band only if the phase varies little across it: a time lag
+    turns the phase with frequency, and where it turns more than a full cycle
+    across the band, the mean can be opposite to the phase at the band's center.
     ``frequency_reduction="integral"``
     integrates a spectral density over ``[low, high]`` and is intentionally
     restricted to ``power`` and ``cross_spectral_density``, where it represents

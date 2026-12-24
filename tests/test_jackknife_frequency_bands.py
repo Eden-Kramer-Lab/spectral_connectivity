@@ -1921,6 +1921,77 @@ def test_trial_band_mean_coherence_under_covers_at_weak_coherence():
 # --- Figures the Notes cite --------------------------------------------------
 
 
+def _white_pair(rng, shape, coherence):
+    """Complex-Gaussian coefficients ``(*shape, 2)`` of unit power, independent
+    over ``shape``, of the given magnitude-squared coherence."""
+    first, independent = rng.standard_normal((2, *shape, 2)) @ [1, 1j] / np.sqrt(2)
+    second = np.sqrt(coherence) * first + np.sqrt(1 - coherence) * independent
+    return np.stack([first, second], axis=-1)
+
+
+def test_band_mean_coherence_covers_less_the_more_bins_unless_bias_corrected():
+    """Averaging a band shrinks the spread of a coherence estimate but not its
+    bias, so at a magnitude-squared coherence of 0.07 and 5 trials of 5 tapers
+    the default 95% interval of a band mean misses more often the more
+    independent bins the band has, and the bias-corrected one does not. 2000
+    datasets on the time axis."""
+    n_bins, coherence = 60, 0.07
+    connectivity = Connectivity(
+        _white_pair(np.random.default_rng(18), (2000, 5, 5, n_bins), coherence),
+        frequencies=np.arange(1.0, n_bins + 1),
+        is_one_sided=True,
+    )
+    coverage = {}
+    for center in ("estimate", "bias_corrected"):
+        result = connectivity.jackknife(
+            "magnitude_squared_coherence",
+            leave_out="trial",
+            frequency_bands={"few": (1, 6), "many": (1, n_bins)},
+            interval_center=center,
+        )
+        for band, name in enumerate(result.frequency_bands):
+            coverage[name, center] = _coverage(
+                (bound[:, band, 0, 1] for bound in result.confidence_interval), coherence
+            )
+    few, few_limit = coverage["few", "estimate"]
+    many, many_limit = coverage["many", "estimate"]
+    assert few - many > 3 * (few_limit + many_limit), coverage
+    assert many < 0.6, coverage
+    # The jackknife removes most of the bias, not all of it.
+    allowance = 0.03
+    for name in ("few", "many"):
+        corrected, limit = coverage[name, "bias_corrected"]
+        assert abs(corrected - 0.95) <= limit + allowance, coverage
+
+
+def test_power_intervals_are_too_narrow_when_trials_differ_strongly_in_amplitude():
+    """With trial amplitudes drawn from a lognormal distribution (a standard
+    deviation of 1 in the log amplitude), 95% intervals for band power leaving
+    out trials cover 73-82%, no better with 20 trials than with 5 or with the
+    bias-corrected center, and nearly every miss lies below the value."""
+    rng = np.random.default_rng(19)
+    for n_trials in (5, 20):
+        shape = (2000, n_trials, 5, 8)
+        # The mean square of these amplitudes, and so the expected power, is 1.
+        amplitude = np.exp(rng.normal(-1.0, 1.0, (2000, n_trials, 1, 1, 1)))
+        connectivity = Connectivity(
+            amplitude * _white_pair(rng, shape, 0.0),
+            frequencies=np.arange(1.0, 9.0),
+            is_one_sided=True,
+        )
+        for center in ("estimate", "bias_corrected"):
+            result = connectivity.jackknife(
+                "power",
+                leave_out="trial",
+                frequency_bands={"band": (1, 8)},
+                interval_center=center,
+            )
+            lower, upper = (bound[:, 0, 0] for bound in result.confidence_interval)
+            coverage, limit = _coverage((lower, upper), 1.0)
+            assert 0.7 - limit <= coverage <= 0.82 + limit, (n_trials, center, coverage)
+            assert np.mean(upper < 1.0) > 10 * np.mean(lower > 1.0)
+
+
 @pytest.mark.parametrize("time_halfbandwidth_product", [3, 4])
 def test_different_tapers_are_correlated_a_few_bins_apart(time_halfbandwidth_product):
     """For white noise the correlation of tapers j and k's coefficients at
