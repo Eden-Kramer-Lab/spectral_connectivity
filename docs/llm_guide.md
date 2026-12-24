@@ -169,12 +169,12 @@ Prefer the wrapper's labeled results so you never index these by hand.
   trials). For band means of coherence, `phase_locking_value`,
   `partial_coherence` and spectral Granger pass
   `interval_center="bias_corrected"`; keep the default for power, phase and
-  `imaginary_coherence`, and at single frequencies. A band interval that excludes 0 is not
-  evidence of coupling: use `Connectivity.surrogate_test`.
+  `imaginary_coherence`, and at single frequencies. A band interval that
+  excludes 0 is not evidence of coupling: use `Connectivity.surrogate_test`.
   For another statistic over frequencies that changes smoothly with the data
   (a difference, ratio or slope; not a maximum or the frequency of a peak,
-  whose intervals can be far too narrow without a warning), compute it from the replicates of
-  `leave_out="trial"` (`keep_replicates=True`) and pass them to
+  whose intervals can be far too narrow without a warning), compute it from the
+  replicates of `leave_out="trial"` (`keep_replicates=True`) and pass them to
   `statistics.jackknife_confidence_interval`. Leaving out trials needs at
   least 3. `JackknifeResult.leave_out_unit` says what the replicates left out
   (`"trial"`, `"taper"` or `"segment"`), and where artifacts drop a trial from

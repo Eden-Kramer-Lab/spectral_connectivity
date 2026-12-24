@@ -3711,8 +3711,7 @@ class Connectivity:
             A statistic over several frequencies (``frequency_bands``,
             ``phase_slope_index``, or one computed from
             ``JackknifeResult.replicates``) should not leave out tapers; see
-            Notes. ``phase_slope_index`` refuses it when there are at least 3
-            trials to leave out instead.
+            Notes.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
             is Student t with ``n_replicates - 1`` degrees of freedom.
@@ -3764,22 +3763,22 @@ class Connectivity:
             band (band power). ``"integral"`` needs ``frequency_bands``.
 
             Band power counts the bins at 0 Hz and the Nyquist frequency once
-            and every other bin twice, and one-sided coefficients do not say whether their last bin is the
-            Nyquist bin. Unless they come from a transform of this package, an
-            integral over a band that goes above the midpoint of their last two
-            bins is therefore refused: end the band there, or pass two-sided
-            coefficients. (Bins that cannot be an FFT's, such as a wavelet
-            transform's log-spaced frequencies, are integrated.)
+            and every other bin twice, and one-sided coefficients do not say
+            whether their last bin is the Nyquist bin. Unless they come from a
+            transform of this package, an integral over a band that goes above
+            the midpoint of their last two bins is therefore refused: end the
+            band there, or pass two-sided coefficients. (Bins that cannot be an
+            FFT's, such as a wavelet transform's log-spaced frequencies, are
+            integrated.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
             :func:`~spectral_connectivity.statistics.jackknife_confidence_interval`
             (a mean, difference, ratio or slope, not a maximum or the frequency
-            of a peak; see Notes).
-            They take ``n_replicates`` times the memory of the estimate, so
-            they are dropped unless asked for. Where observation weights drop
-            a unit from some bins, pass ``JackknifeResult.replicate_is_valid``
-            along with them (see Notes).
+            of a peak; see Notes). They take ``n_replicates`` times the memory
+            of the estimate, so they are dropped unless asked for. Where
+            observation weights drop a unit from some bins, pass
+            ``JackknifeResult.replicate_is_valid`` along with them (see Notes).
         interval_center : {"estimate", "bias_corrected"}, default="estimate"
             Where the interval is centered, on the transformed scale: on the
             estimate, or on the jackknife's bias-corrected estimate (the
@@ -3789,8 +3788,8 @@ class Connectivity:
             shifts the interval by the jackknife's estimate of that error. Use
             it for band means of those measures; keep the default at single
             frequencies and for band means of power, phase and imaginary
-            coherence. See Notes. Its bounds are clipped into the measure's value
-            range (e.g. ``[0, inf)`` for spectral Granger).
+            coherence (see Notes). Its bounds are clipped into the measure's
+            value range (e.g. ``[0, inf)`` for spectral Granger).
         **method_kwargs
             Keyword arguments forwarded to ``method`` on every replicate.
 
@@ -3986,15 +3985,13 @@ class Connectivity:
 
         The misses are nearly all intervals that lie above the value.
 
-        ``interval_center="bias_corrected"`` is therefore the choice for band
-        means of coherence, the phase-locking value, partial coherence and
-        spectral Granger. With 10 trials it covered 91-96% for coherence,
-        87-95% for partial coherence and 94-98% for Granger over several
-        models, pairs and windows, where the default covered as little as 74%,
-        19% and 5%. Keep the default for band means of power, where the two are equal,
-        and of phase and imaginary coherence, where the bias-corrected center
-        covered up to 5 points less, and at single frequencies, where it
-        lowered Granger from 93-100% to 87-97%.
+        With 10 trials ``interval_center="bias_corrected"`` covered 91-96% of
+        band means of coherence, 87-95% for partial coherence and 94-98% for
+        Granger over several models, pairs and windows, where the default
+        covered as little as 74%, 19% and 5%. For band means of power the two
+        are equal; for those of phase and imaginary coherence the
+        bias-corrected center covered up to 5 points less, and at single
+        frequencies it lowered Granger from 93-100% to 87-97%.
 
         Do not form a jackknife interval of a band's maximum: it covered
         46-97% with the default center and 80-94% bias-corrected. Nor of the
@@ -4030,8 +4027,7 @@ class Connectivity:
         5 or more trials it covered as little as 82% over wide ranges, so it
         is refused when there are at least 3 trials; for a single trial,
         leaving out its tapers covered 91-96%. ``delay`` has not been
-        measured. For any other statistic over frequencies, use replicates
-        from ``leave_out="trial"``.
+        measured.
 
         Examples
         --------
@@ -4226,6 +4222,8 @@ class Connectivity:
                     msg = f"jackknife requires a real array result from {method!r}."
                     raise TypeError(msg)
                 replicates.append(reduce_to_bands(np.asarray(replicate)))
+                # Free this replicate's coefficients and cached matrices.
+                del subset, subset_weights, replicate_connectivity, replicate
         finally:
             _emit_migration_notices.reset(token)
 
@@ -4248,8 +4246,6 @@ class Connectivity:
                 resolved_transformation = "identity"
         else:
             resolved_transformation = transformation
-        # Free the last replicate's coefficients and cached matrices.
-        del subset, subset_weights, replicate_connectivity, replicate
         leave_one_out = np.stack(replicates, axis=0)
         # The stack is a copy: free the list before the interval's temporaries.
         replicates.clear()
@@ -4295,27 +4291,7 @@ class Connectivity:
         if interval_center == "bias_corrected":
             result = self._interval_within_range(result, method)
         if phase_concentration is not None:
-            lower, upper = result.confidence_interval
-            # Phases reported as unresolved (the whole circle) have had their warning.
-            n_spread = int(
-                np.count_nonzero(
-                    (phase_concentration < _MIN_BAND_PHASE_CONCENTRATION)
-                    & (upper - lower < 2 * np.pi)
-                )
-            )
-            if n_spread:
-                msg = (
-                    f"jackknife: in {n_spread} of {full_estimate.size} band values of "
-                    f"{method} the phases of the band's bins are spread around the "
-                    "circle (mean resultant length below "
-                    f"{_MIN_BAND_PHASE_CONCENTRATION}), so their circular mean does not "
-                    "describe them, however narrow its interval. A time lag turns the "
-                    "phase with frequency: where it turns more than a full cycle across "
-                    "the band, the band's mean phase can be opposite to the phase at its "
-                    "center. Use narrower bands, or measure the lag instead "
-                    "(phase_slope_index, delay)."
-                )
-                warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
+            self._warn_of_spread_band_phases(result, phase_concentration, method)
         # A replicate that does not count in a bin is the estimate there, so one
         # that is NaN counts. Bins with too few units have had their warning.
         n_undefined = int(
@@ -4351,6 +4327,36 @@ class Connectivity:
             leave_out=leave_out,
             leave_out_unit=units.kind,
         )
+
+    @staticmethod
+    def _warn_of_spread_band_phases(
+        result: JackknifeResult,
+        phase_concentration: NDArray[np.floating],
+        method: str,
+    ) -> None:
+        """Warn of band phases whose circular mean does not describe the band."""
+        lower, upper = result.confidence_interval
+        # Phases reported as unresolved (the whole circle) have had their warning.
+        n_spread = int(
+            np.count_nonzero(
+                (phase_concentration < _MIN_BAND_PHASE_CONCENTRATION)
+                & (upper - lower < 2 * np.pi)
+            )
+        )
+        if not n_spread:
+            return
+        msg = (
+            f"jackknife: in {n_spread} of {phase_concentration.size} band values of "
+            f"{method} the phases of the band's bins are spread around the "
+            "circle (mean resultant length below "
+            f"{_MIN_BAND_PHASE_CONCENTRATION}), so their circular mean does not "
+            "describe them, however narrow its interval. A time lag turns the "
+            "phase with frequency: where it turns more than a full cycle across "
+            "the band, the band's mean phase can be opposite to the phase at its "
+            "center. Use narrower bands, or measure the lag instead "
+            "(phase_slope_index, delay)."
+        )
+        warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
 
     def _interval_within_range(self, result: JackknifeResult, method: str) -> JackknifeResult:
         """A bias-corrected interval with its bounds clipped to ``method``'s range.
