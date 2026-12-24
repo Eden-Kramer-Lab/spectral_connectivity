@@ -28,7 +28,7 @@ from spectral_connectivity import (
 )
 from spectral_connectivity._frequency_bands import (
     _band_integration_weights,
-    _may_be_fft_bins,
+    _possible_nyquist_frequencies,
 )
 from spectral_connectivity.connectivity import _select_measure_frequencies
 from spectral_connectivity.simulate import simulate_lagged_broadband, simulate_MVAR
@@ -2825,22 +2825,27 @@ def test_all_of_a_last_cell_beside_a_removed_bin_still_needs_the_fft_length(n_sa
 def test_which_grids_may_hold_an_fft_s_bins(frequencies, expected):
     """Evenly spaced, or so with bins missing, up to the rounding of the
     stored values; not log-spaced or arbitrary."""
-    assert _may_be_fft_bins(frequencies) is expected
+    assert (_possible_nyquist_frequencies(frequencies) is not None) is expected
 
 
-def test_a_band_on_the_last_cell_s_edge_is_integrated_on_a_float32_grid():
-    """The edge is rounded as the grid's values are."""
+def test_a_band_on_the_last_cell_s_edge_is_integrated_when_rounded_to_float32():
+    """The edge is as rounded as the grid's values or the band's bounds are."""
     rng = np.random.default_rng(8)
     frequencies = np.fft.rfftfreq(3000, 1 / 1000)
     coefficients = rng.standard_normal((1, 4, 1, 1501, 1, 2)) @ [1, 1j]
-    double, single = (
+    edge = 500 - 1 / 6
+    double, single_grid, single_bound = (
         _one_sided_band_power(
-            Connectivity(coefficients, frequencies=grid, is_one_sided=True),
-            (400, 500 - 1 / 6),
+            Connectivity(coefficients, frequencies=grid, is_one_sided=True), (400, high)
         )
-        for grid in (frequencies, frequencies.astype(np.float32))
+        for grid, high in (
+            (frequencies, edge),
+            (frequencies.astype(np.float32), edge),
+            (frequencies, np.float32(edge)),
+        )
     )
-    np.testing.assert_allclose(single, double, rtol=1e-4)
+    np.testing.assert_allclose(single_grid, double, rtol=1e-4)
+    np.testing.assert_allclose(single_bound, double, rtol=1e-4)
 
 
 def test_a_one_sided_transform_s_recorded_rate_places_the_nyquist_bin(time_series):

@@ -3577,7 +3577,6 @@ class Connectivity:
             _band_reducer,
             _delay_bands_message,
             _frequency_reduced_message,
-            _may_be_fft_bins,
             _refuse_bands_in_the_last_cell,
             _requests_two_sided_density,
         )
@@ -3640,15 +3639,11 @@ class Connectivity:
             nyquist_frequency=nyquist_frequency,
             circular=circular,
         )
-        if (
-            frequency_reduction == "integral"
-            and nyquist_frequency is None
-            and _may_be_fft_bins(self.frequencies)
-        ):
+        if frequency_reduction == "integral" and nyquist_frequency is None:
             # The bands are valid here, on a grid of at least two bins.
             _refuse_bands_in_the_last_cell(
                 self.frequencies,
-                dict(zip(frequency_bands, reducer.bounds, strict=True)),
+                frequency_bands,
                 computed_frequencies=self.frequencies,
                 source="one-sided coefficients record",
                 remedy="Pass the two-sided coefficients (np.fft.fft, with "

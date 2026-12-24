@@ -996,6 +996,38 @@ def test_a_record_of_even_spacing_outlasts_a_selection(data, container):
         frequency_band_reduce(result, {"top": (110.0, 125.0)}, frequency_reduction="integral")
 
 
+@pytest.mark.parametrize("step", [2, 3])
+@pytest.mark.parametrize("n_fft", [90, 89], ids=["even", "odd"])
+def test_the_recorded_spacing_places_the_nyquist_frequency_of_thinned_bins(data, n_fft, step):
+    """Of every second or third bin no two are neighbours, but the result
+    records their spacing. The last cell is then wider than half a spacing
+    above the last bin, so all of it depends on the FFT length too.
+
+    Regression: the spacing was read from the bins kept, which put the odd
+    length's Nyquist frequency on the cell's edge, and the band was integrated.
+    """
+    one_sided, _ = _coefficient_pair(data, n_fft, sampling_frequency=n_fft)  # 1 Hz bins
+    result = fourier_connectivity(one_sided, method="power")
+    thinned = result.isel(frequency=slice((result.frequency.size - 1) % step, None, step))
+    top = float(thinned.frequency[-1])
+    expected = (
+        rf"{re.escape(repr(top))} for an even FFT length and {re.escape(repr(top + 0.5))}"
+    )
+    with pytest.raises(ValueError, match=expected):
+        frequency_band_reduce(thinned, {"top": (10.0, 1000.0)}, frequency_reduction="integral")
+
+
+def test_a_recorded_spacing_in_other_units_does_not_hide_a_removed_bin(data):
+    """In kHz the recorded 1 Hz spacing would put the odd length's Nyquist
+    frequency beyond the last cell. No step is smaller than the spacing, so
+    the grid's own steps answer."""
+    one_sided, _ = _coefficient_pair(data, 89, sampling_frequency=89)
+    result = fourier_connectivity(one_sided, method="power").drop_isel(frequency=-2)
+    result = result.assign_coords(frequency=result.frequency / 1000)
+    with pytest.raises(ValueError, match="band 'top'"):
+        frequency_band_reduce(result, {"top": (0.01, 1.0)}, frequency_reduction="integral")
+
+
 def test_a_frequency_range_keeps_a_band_out_of_the_last_cell(data):
     """The band is limited to the range before its last cell is judged."""
     one_sided, two_sided = _coefficient_pair(data)
