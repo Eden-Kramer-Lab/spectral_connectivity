@@ -162,10 +162,11 @@ Prefer the wrapper's labeled results so you never index these by hand.
   `Connectivity.jackknife(method, leave_out="trial", frequency_bands=...)`,
   which reduces every leave-one-out replicate to the bands before forming the
   interval. Do not average a per-frequency jackknife over a band:
-  `leave_out="observation"` leaves out tapers, whose coefficients are
-  correlated across nearby frequencies, so the band interval is too narrow
-  (see the Notes of `Connectivity.jackknife`), and `frequency_bands` refuses
-  it.
+  `leave_out="observation"` leaves out tapers (segments, for `Welch`), and
+  tapers' coefficients are correlated across nearby frequencies, so the band
+  interval is too narrow (see the Notes of `Connectivity.jackknife`), and
+  `frequency_bands` refuses it. A band interval that excludes 0 is not
+  evidence of coupling: use `Connectivity.surrogate_test`.
   For another statistic over frequencies, compute it from the replicates of
   `leave_out="trial"` (`keep_replicates=True`) and pass them to
   `statistics.jackknife_confidence_interval`. Leaving out trials needs at
