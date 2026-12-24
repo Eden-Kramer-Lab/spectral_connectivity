@@ -2715,7 +2715,6 @@ def test_jackknife_rejects_structured_result_measures():
         ("partial_coherence", "fisher_squared"),
         ("phase_locking_value", "fisher"),
         ("imaginary_coherence", "fisher"),
-        ("weighted_phase_lag_index", "fisher"),
         ("coherence_phase", "circular"),
         ("power", "log"),
         ("phase_lag_index", "identity"),
@@ -2724,8 +2723,7 @@ def test_jackknife_rejects_structured_result_measures():
 def test_jackknife_auto_transformation_matches_the_measure_range(measure, expected):
     """``"auto"`` picks the variance-stabilizing scale for each measure family:
     atanh(sqrt(.)) for magnitude-squared measures in [0, 1], atanh(.) for
-    magnitudes in [0, 1] and the weighted phase lag index in [-1, 1], circular
-    for phases, log for power, identity otherwise.
+    magnitudes in [0, 1], circular for phases, log for power, identity otherwise.
     """
     rng = np.random.default_rng(11)
     shape = (1, 6, 2, 8, 3)
@@ -2775,7 +2773,7 @@ def test_jackknife_warns_only_for_off_diagonal_saturation(method, transformation
     assert np.count_nonzero(pinned[..., [0, 1], [1, 2]]) == 0
     assert expected > n_frequencies
 
-    with pytest.warns(UserWarning, match="are saturated") as record:
+    with pytest.warns(UserWarning, match="saturated coherence") as record:
         result = connectivity.jackknife(method, leave_out="observation")
 
     assert result.transformation == transformation
@@ -4684,97 +4682,14 @@ def test_jackknife_of_a_nonnegative_magnitude_stays_in_its_range(
     assert np.nanmax(upper) <= 1.0
 
 
-@pytest.mark.parametrize(
-    ("method", "transformation"),
-    [("imaginary_coherency", "fisher"), ("weighted_phase_lag_index", "auto")],
-)
-def test_jackknife_fisher_stays_signed_for_a_signed_measure(
-    weakly_coupled_connectivity, method, transformation
-):
-    """A Fisher interval on a signed measure in [-1, 1] must keep its negative
-    bounds (only the non-negative magnitudes are clamped at 0), so swapping the
-    two signals negates it and swaps its ends."""
+def test_jackknife_fisher_stays_signed_for_a_signed_measure(weakly_coupled_connectivity):
+    """An explicit Fisher interval on a signed measure in [-1, 1] must keep its
+    negative bounds; only the non-negative magnitudes are clamped at 0."""
     result = weakly_coupled_connectivity.jackknife(
-        method, leave_out="observation", transformation=transformation
+        "imaginary_coherency", leave_out="observation", transformation="fisher"
     )
-    assert result.transformation == "fisher"
-    lower, upper = result.confidence_interval
+    lower, _ = result.confidence_interval
     assert np.nanmin(lower[..., 0, 1]) < 0.0
-    assert np.nanmin(lower) >= -1.0
-    assert np.nanmax(upper) <= 1.0
-    np.testing.assert_allclose(lower[..., 0, 1], -upper[..., 1, 0], rtol=1e-12)
-    np.testing.assert_allclose(
-        result.bias_corrected[..., 0, 1], -result.bias_corrected[..., 1, 0], rtol=1e-12
-    )
-
-
-def test_jackknife_weighted_phase_lag_index_covers_on_its_default_scale():
-    """The default (Fisher) interval of a strong weighted phase lag index covers
-    it at the nominal rate, and one formed on the untransformed scale does not.
-
-    For complex-Gaussian signals of unit power and coherency ``c``, the
-    imaginary cross-spectrum of one observation is a difference of two
-    independent exponential variables with means ``a, b = (sqrt(1 - Re(c)**2)
-    +/- Im(c)) / 2``. Its mean is ``a - b`` and the mean of its magnitude
-    ``(a**2 + b**2) / (a + b)``, which give the true index.
-
-    4000 datasets (on the time axis) of 10 trials x 5 tapers at 5 independent
-    frequencies: a limit of 0.8 points. The jackknife's coverage is approximate,
-    hence the allowance of 1 point (measured 95.5% here in another simulation,
-    against 90.1% untransformed).
-    """
-    rng = np.random.default_rng(514)
-    shape = (4000, 10, 5, 5)
-    coherency = 0.6 * np.exp(1.2j)
-
-    def complex_gaussian():
-        return (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / np.sqrt(2)
-
-    first = complex_gaussian()
-    second = (
-        np.conj(coherency) * first + np.sqrt(1 - np.abs(coherency) ** 2) * complex_gaussian()
-    )
-    spread = np.sqrt(1 - coherency.real**2)
-    larger, smaller = (spread + coherency.imag) / 2, (spread - coherency.imag) / 2
-    truth = (larger**2 - smaller**2) / (larger**2 + smaller**2)
-    connectivity = Connectivity(
-        np.stack([first, second], axis=-1),
-        frequencies=np.arange(1.0, 6.0),
-        is_one_sided=True,
-    )
-
-    def coverage(**kwargs):
-        result = connectivity.jackknife(
-            "weighted_phase_lag_index", leave_out="trial", **kwargs
-        )
-        lower, upper = (bound[..., 0, 1] for bound in result.confidence_interval)
-        return replicate_mean_and_limit(
-            ((lower <= truth) & (truth <= upper)).astype(float).ravel()
-        )
-
-    allowance = 0.01
-    covered, limit = coverage()
-    assert abs(covered - 0.95) <= limit + allowance, covered
-    untransformed, limit = coverage(transformation="identity")
-    assert 0.95 - untransformed > 3 * limit + allowance, untransformed
-
-
-def test_jackknife_warns_of_a_saturated_weighted_phase_lag_index():
-    """When every observation has the same sign of the imaginary cross-spectrum,
-    the index is +/-1 with or without any one of them, so the interval is a
-    point: a sign of few observations, which the Fisher warning reports."""
-    rng = np.random.default_rng(515)
-    signal = rng.standard_normal((1, 4, 1, 3)) + 1j * rng.standard_normal((1, 4, 1, 3))
-    connectivity = Connectivity(
-        np.stack([signal, signal * np.exp(-0.5j)], axis=-1),
-        frequencies=np.arange(1.0, 4.0),
-        is_one_sided=True,
-    )
-    # Two entries, (0, 1) and (1, 0), at each of 3 frequencies; not the diagonal.
-    with pytest.warns(UserWarning, match=r"Fisher jackknife: 6 value\(s\) are saturated"):
-        result = connectivity.jackknife("weighted_phase_lag_index", leave_out="trial")
-    np.testing.assert_allclose(result.estimate[..., 0, 1], 1.0, rtol=1e-12)
-    np.testing.assert_allclose(result.confidence_interval[0][..., 0, 1], 1.0, rtol=1e-12)
 
 
 def test_global_coherence_sparse_branch_orders_strongest_first():

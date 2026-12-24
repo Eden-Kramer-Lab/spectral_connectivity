@@ -428,15 +428,15 @@ def _hyperbolic_tangent_squared(value: NDArray[np.floating]) -> NDArray[np.float
 def _warn_fisher_boundary(at_boundary: NDArray[np.bool_]) -> None:
     """Warn that saturated estimates have a Fisher standard error of 0.
 
-    At a magnitude of 1 the delta-method derivative is exactly zero, so the
+    At ``|coherence| == 1`` the delta-method derivative is exactly zero, so the
     back-transformed standard error is reported as ``0`` and the interval
     degenerates, implying perfect certainty rather than a boundary. Surface it
     so the zero is not mistaken for a genuinely tight estimate.
     """
     if bool(np.any(at_boundary)):
         warnings.warn(
-            f"Fisher jackknife: {int(np.count_nonzero(at_boundary))} value(s) are "
-            "saturated (magnitude 1 to machine precision), where "
+            f"Fisher jackknife: {int(np.count_nonzero(at_boundary))} value(s) sit "
+            "at saturated coherence (|coherence| == 1 to machine precision), where "
             "the transform's derivative vanishes, so the delta-method standard "
             "error is exactly 0 and the interval degenerates there. This reflects "
             "a boundary, not perfect certainty; interpret those values with care.",
@@ -529,8 +529,7 @@ def jackknife_confidence_interval(
         when there are few replicates (about 0.88 instead of 0.95 at five).
     transformation : {"identity", "log", "fisher", "fisher_squared", "circular"}
         Scale on which the interval is formed. Log is appropriate for positive
-        spectra, Fisher's ``atanh`` for magnitude coherence and other values in
-        ``[-1, 1]``,
+        spectra, Fisher's ``atanh`` for magnitude coherence in ``[-1, 1]``,
         ``fisher_squared`` (``atanh(sqrt(.))``) for magnitude-squared coherence
         in ``[0, 1]``, and circular for angles in radians.
     interval_center : {"estimate", "bias_corrected"}, default="estimate"
