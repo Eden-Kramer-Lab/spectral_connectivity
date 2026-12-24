@@ -189,9 +189,9 @@ The migration guide for code written against 2.x is
     `phase_slope_index` refuses it when there are at least 3 trials to leave
     out instead. A band mean of `coherence_phase` whose bins' phases are spread
     around the circle (a lag that turns the phase a full cycle across the band)
-    warns. Integrals that take part of the last
-    bin's cell of one-sided coefficients passed directly, and `delay` with a
-    `frequency_resolution` wider than its bin spacing, are refused.
+    warns. Integrals that take part of the last bin's cell of one-sided
+    coefficients passed directly, and `delay` with a `frequency_resolution`
+    wider than its bin spacing, are refused.
   - `interval_center="bias_corrected"` centers the interval on the jackknife's
     bias-corrected estimate, for band means of coherence, phase-locking value,
     partial coherence and spectral Granger. Averaging a band shrinks the spread
@@ -1024,9 +1024,10 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 
 - *Unreleased:* band integrals end the last bin's cell at the Nyquist
   frequency, where that is known. Where the bin before the last one had been
-  removed (or dropped by `frequency_decimation`), the cell reached past it: a flat density of 1 on bins 0, 1, 2 and 4 Hz with a Nyquist
-  frequency of 4.5 Hz integrated to 5.5 instead of 5. Where it is not known, a
-  band that takes any of such a cell is refused.
+  removed (or dropped by `frequency_decimation`), the cell reached past it: a
+  flat density of 1 on bins 0, 1, 2 and 4 Hz with a Nyquist frequency of 4.5 Hz
+  integrated to 5.5 instead of 5. Where it is not known, a band that takes any
+  of such a cell is refused.
 - *Unreleased:* the jackknife's whole-circle and saturated-coherence
   (Fisher boundary) warnings point at the caller's line, not at the package's
   internals. They did from `jackknife_confidence_interval`, but from

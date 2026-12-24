@@ -818,10 +818,9 @@ bias-corrected estimate. Use it for band means of coherence, the phase-locking
 value, partial coherence and spectral Granger, which are too high on average
 with few trials: averaging a band shrinks the spread but not that bias, so an
 interval centered on the estimate misses more often the more independent bins
-the band has. With 5 trials and a magnitude-squared coherence of 0.07, a
-nominal 95% interval for the 20-50 Hz mean covered 85% with 1 s windows and
-44-47% with 5 s ones, against 91-93% bias-corrected. Keep the default center for
-band means of power, phase and imaginary coherence, and at single frequencies.
+the band has. At weak coherence it can miss more often than not; the Notes of
+`Connectivity.jackknife` tabulate the coverage. Keep the default center for band
+means of power, phase and imaginary coherence, and at single frequencies.
 
 ```python
 >>> for center in ("estimate", "bias_corrected"):
@@ -852,8 +851,7 @@ frequencies with `Connectivity.surrogate_test`.
 Leaving out one taper at a time is refused for bands. Different tapers'
 coefficients are uncorrelated at one frequency but correlated at frequencies
 within the bandwidth, so the tapers of a band are not independent
-observations and the interval would be too narrow: a nominal 95% interval
-covered about 40-83% of band means in simulation. (Welch segments, which are
+observations and the interval would be too narrow. (Welch segments, which are
 not tapers of the same samples, may be left out one at a time.)
 `phase_slope_index` combines frequencies too, and also refuses leaving out
 tapers when there are at least 3 trials.
@@ -876,9 +874,9 @@ each of `result.replicates` (one per trial left out, untransformed, kept with
 The statistic must change smoothly with the data: a mean, difference, ratio or
 slope. Do not do this for a band's maximum or the frequency of a peak: the
 interval can be far too narrow, or have zero width at the wrong frequency,
-without a warning. Here, how much more coherent the signals are in beta than in theta. The
-default `transformation="identity"` suits a difference: it can be negative,
-so neither the log nor the `atanh` scale of a coherence applies to it.
+without a warning. Here, how much more coherent the signals are in beta than in
+theta. The default `transformation="identity"` suits a difference: it can be
+negative, so neither the log nor the `atanh` scale of a coherence applies to it.
 
 ```python
 >>> from spectral_connectivity.statistics import jackknife_confidence_interval
@@ -916,8 +914,7 @@ windows' masks: `valid[:, 0] | valid[:, 1]` for windows 0 and 1 of
 also counts the trials neither window has (ones only a third window kept),
 which leave the statistic unchanged and make its interval too narrow. Check
 that each window has at least 3 trials of its own
-(`valid.sum(axis=0)`), since the OR does not: a window of 2 or 3 trials beside
-one of many gave 88-90% coverage in simulation.
+(`valid.sum(axis=0)`), since the OR does not.
 
 To compare two groups of different trials (two conditions, say), do not pair
 their replicates. Jackknife each group on the measure's transformed scale and

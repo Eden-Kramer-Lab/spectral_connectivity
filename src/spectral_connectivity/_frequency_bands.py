@@ -55,10 +55,11 @@ def _band_integration_weights(
     ``sum(density) * spacing`` (Parseval). Only a bin at ``nyquist_frequency``
     is folded at the top: an odd-length FFT has no Nyquist bin, and after
     cropping the last bin is an ordinary interior bin whose density is already
-    doubled. Its cell ends at ``nyquist_frequency`` at the latest, which half
-    the last spacing can pass where the bin before it was removed. The last bin is at ``nyquist_frequency`` by the rule that places a
-    bin on a band's bound (:func:`_frequency_interval_mask`), so a coordinate
-    stored as float32 still has its Nyquist bin.
+    doubled. The last cell never extends past ``nyquist_frequency``, as half
+    the last spacing can where the bin before the last was removed. The last
+    bin is at ``nyquist_frequency`` by the rule that places a bin on a band's
+    bound (:func:`_frequency_interval_mask`), so a coordinate stored as float32
+    still has its Nyquist bin.
 
     ``kept`` limits the band to the span of the range and the cells of the
     bins ``frequency_range`` selects, whichever reaches further at each end.
@@ -464,9 +465,11 @@ class _BandReducer:
         around the circle. ``phases`` are in radians, on this reduction's grid
         along ``axis``, which the bands replace.
         """
-        phasors = np.exp(1j * phases)
         return np.stack(
-            [np.abs(np.take(phasors, band.bins, axis=axis).mean(axis)) for band in self.bands],
+            [
+                np.abs(np.exp(1j * np.take(phases, band.bins, axis=axis)).mean(axis))
+                for band in self.bands
+            ],
             axis=axis,
         )
 

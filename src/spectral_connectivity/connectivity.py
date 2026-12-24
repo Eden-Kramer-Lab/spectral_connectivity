@@ -3378,7 +3378,7 @@ class Connectivity:
         )
 
     def _leave_out_problem(
-        self, units: _LeaveOutUnits, band_statistic: bool
+        self, units: _LeaveOutUnits, over_frequencies: str | None
     ) -> Literal["correlated", "bands", "count"] | None:
         """Why leaving out ``units`` one at a time gives no valid interval.
 
@@ -3386,11 +3386,13 @@ class Connectivity:
         a trial, with ``observations_are_independent`` False); ``"bands"``:
         for a statistic over frequencies, they are tapers of the same samples,
         correlated across nearby frequencies; ``"count"``: fewer than 3.
-        ``None`` when the interval is valid.
+        ``None`` when the interval is valid. ``over_frequencies`` is the
+        argument of ``jackknife`` that combines frequencies, as the message
+        shows it, or ``None``.
         """
         if units.kind != "trial" and not self._observations_are_independent:
             return "correlated"
-        if band_statistic and units.kind == "taper":
+        if over_frequencies is not None and units.kind == "taper":
             return "bands"
         if units.n_units < _MIN_JACKKNIFE_REPLICATES:
             return "count"
@@ -3401,7 +3403,7 @@ class Connectivity:
         problem: Literal["correlated", "bands", "count"],
         units: _LeaveOutUnits,
         leave_out: str,
-        band_statistic: bool,
+        over_frequencies: str | None,
         n_valid: int | None = None,
     ) -> str:
         """The refusal for ``problem`` (see :meth:`_leave_out_problem`).
@@ -3448,8 +3450,8 @@ class Connectivity:
                     "pass leave_out='trial', which leaves out whole trials and is "
                     "valid with correlated tapers, or "
                 )
-            # A band statistic may not leave out a Multitaper transform's tapers.
-            multitaper = "" if band_statistic else "a Multitaper transform, "
+            # A statistic over frequencies may not leave out a Multitaper's tapers.
+            multitaper = "a Multitaper transform, " if over_frequencies is None else ""
             return msg + (
                 "recompute the transform with independent observations: Welch "
                 f"with segment_overlap <= 0.5, {multitaper}or "
@@ -3461,12 +3463,12 @@ class Connectivity:
             )
         if problem == "bands":
             msg = (
-                "jackknife(frequency_bands=...) cannot leave out one taper at a "
+                f"jackknife({over_frequencies}) cannot leave out one taper at a "
                 "time (leave_out='observation' with "
                 f"expectation_type={expectation_type!r}): a taper's Fourier "
                 "coefficients are correlated with the other tapers' across the "
-                "frequencies of a band, so the replicates are not independent and "
-                "the band interval is too narrow (see the Notes of "
+                "frequencies being combined, so the replicates are not independent "
+                "and the interval can be too narrow (see the Notes of "
                 "Connectivity.jackknife). "
             )
             if n_trials < _MIN_JACKKNIFE_REPLICATES:
@@ -3497,7 +3499,7 @@ class Connectivity:
                 "trials give a critical value near 13 and 1 trial gives none."
             )
             alternative = self._leave_out_units("observation")
-            alternative_problem = self._leave_out_problem(alternative, band_statistic)
+            alternative_problem = self._leave_out_problem(alternative, over_frequencies)
             if alternative_problem is None:
                 return msg + (
                     f" Pass leave_out='observation' to leave out one "
@@ -3723,8 +3725,7 @@ class Connectivity:
             A statistic over several frequencies (``frequency_bands``,
             ``phase_slope_index``, or one computed from
             ``JackknifeResult.replicates``) should not leave out tapers; see
-            Notes. ``phase_slope_index`` refuses it when there are at least 3
-            trials to leave out instead.
+            Notes.
         confidence_level : float, default=0.95
             Two-sided coverage of the interval, in (0, 1). The critical value
             is Student t with ``n_replicates - 1`` degrees of freedom.
@@ -3783,18 +3784,18 @@ class Connectivity:
             therefore refused: end the band at or below the midpoint of the
             last two bins, or half a bin or more above the last one, or pass
             two-sided coefficients. (Where the bin before the last one was
-            removed, a band that takes all of the cell is refused too. Bins that cannot be an FFT's, such as a
-            wavelet transform's log-spaced frequencies, are integrated.)
+            removed, a band that takes all of the cell is refused too. Bins
+            that cannot be an FFT's, such as a wavelet transform's log-spaced
+            frequencies, are integrated.)
         keep_replicates : bool, default=False
             Return the leave-one-out replicates as ``JackknifeResult.replicates``,
             for an interval on another statistic of the measure through
             :func:`~spectral_connectivity.statistics.jackknife_confidence_interval`
             (a mean, difference, ratio or slope, not a maximum or the frequency
-            of a peak; see Notes).
-            They take ``n_replicates`` times the memory of the estimate, so
-            they are dropped unless asked for. Where observation weights drop
-            a unit from some bins, pass ``JackknifeResult.replicate_is_valid``
-            along with them (see Notes).
+            of a peak; see Notes). They take ``n_replicates`` times the memory
+            of the estimate, so they are dropped unless asked for. Where
+            observation weights drop a unit from some bins, pass
+            ``JackknifeResult.replicate_is_valid`` along with them (see Notes).
         interval_center : {"estimate", "bias_corrected"}, default="estimate"
             Where the interval is centered, on the transformed scale: on the
             estimate, or on the jackknife's bias-corrected estimate (the
@@ -3804,8 +3805,8 @@ class Connectivity:
             shifts the interval by the jackknife's estimate of that error. Use
             it for band means of those measures; keep the default at single
             frequencies and for band means of power, phase and imaginary
-            coherence. See Notes. Its bounds are clipped into the measure's value
-            range (e.g. ``[0, inf)`` for spectral Granger).
+            coherence (see Notes). Its bounds are clipped into the measure's
+            value range (e.g. ``[0, inf)`` for spectral Granger).
         **method_kwargs
             Keyword arguments forwarded to ``method`` on every replicate.
 
@@ -4002,15 +4003,13 @@ class Connectivity:
 
         The misses are nearly all intervals that lie above the value.
 
-        ``interval_center="bias_corrected"`` is therefore the choice for band
-        means of coherence, the phase-locking value, partial coherence and
-        spectral Granger. With 10 trials it covered 91-96% for coherence,
-        87-95% for partial coherence and 94-98% for Granger over several
-        models, pairs and windows, where the default covered as little as 74%,
-        19% and 5%. Keep the default for band means of power, where the two are equal,
-        and of phase and imaginary coherence, where the bias-corrected center
-        covered up to 5 points less, and at single frequencies, where it
-        lowered Granger from 93-100% to 87-97%.
+        With 10 trials ``interval_center="bias_corrected"`` covered 91-96% of
+        band means of coherence, 87-95% for partial coherence and 94-98% for
+        Granger over several models, pairs and windows, where the default
+        covered as little as 74%, 19% and 5%. For band means of power the two
+        are equal; for those of phase and imaginary coherence the
+        bias-corrected center covered up to 5 points less, and at single
+        frequencies it lowered Granger from 93-100% to 87-97%.
 
         Do not form a jackknife interval of a band's maximum: it covered
         46-97% with the default center and 80-94% bias-corrected. Nor of the
@@ -4046,8 +4045,7 @@ class Connectivity:
         5 or more trials it covered as little as 82% over wide ranges, so it
         is refused when there are at least 3 trials; for a single trial,
         leaving out its tapers covered 91-96%. ``delay`` has not been
-        measured. For any other statistic over frequencies, use replicates
-        from ``leave_out="trial"``.
+        measured.
 
         Examples
         --------
@@ -4088,7 +4086,10 @@ class Connectivity:
         _validate_interval_center(interval_center)
         # These modules import this one, so their helpers are imported here.
         from spectral_connectivity._frequency_bands import _validate_frequency_reduction
-        from spectral_connectivity._measure_registry import _reduces_frequency
+        from spectral_connectivity._measure_registry import (
+            _MEASURE_SPECS,
+            _reduces_frequency,
+        )
 
         _validate_frequency_reduction(frequency_reduction)
         if frequency_reduction == "integral" and frequency_bands is None:
@@ -4103,6 +4104,7 @@ class Connectivity:
         if leave_out not in ("observation", "trial"):
             msg = f"leave_out must be 'observation' or 'trial'; got {leave_out!r}."
             raise ValueError(msg)
+        over_frequencies = None if frequency_bands is None else "frequency_bands=..."
         if leave_out == "trial" and self.expectation_type == "tapers":
             msg = (
                 "jackknife(leave_out='trial') leaves out one trial at a time, but "
@@ -4112,7 +4114,7 @@ class Connectivity:
                 "out"
             )
             alternative = self._leave_out_units("observation")
-            if self._leave_out_problem(alternative, frequency_bands is not None) is None:
+            if self._leave_out_problem(alternative, over_frequencies) is None:
                 msg += f", or pass leave_out='observation' to leave out one {alternative.kind}"
             msg += "."
             raise ValueError(msg)
@@ -4129,29 +4131,21 @@ class Connectivity:
                 circular=True if transformation == "circular" else None,
             )
         )
+        if (
+            _reduces_frequency(method)
+            # Refused below, whatever is left out.
+            and not _MEASURE_SPECS[method].companions
+            # Otherwise there are no trials to leave out instead.
+            and self.expectation_type == "trials_tapers"
+            and self._fourier_coefficients.shape[1] >= _MIN_JACKKNIFE_REPLICATES
+        ):
+            over_frequencies = repr(method)
         units = self._leave_out_units(leave_out)
-        band_statistic = frequency_bands is not None
-        problem = self._leave_out_problem(units, band_statistic)
+        problem = self._leave_out_problem(units, over_frequencies)
         if problem is not None:
             raise ValueError(
-                self._leave_out_message(problem, units, leave_out, band_statistic)
+                self._leave_out_message(problem, units, leave_out, over_frequencies)
             )
-        n_trials = self._fourier_coefficients.shape[1]
-        if (
-            units.kind == "taper"
-            and self.expectation_type == "trials_tapers"
-            and n_trials >= _MIN_JACKKNIFE_REPLICATES
-            and _reduces_frequency(method)
-        ):
-            msg = (
-                f"jackknife(leave_out='observation') of {method} would leave out one "
-                f"taper at a time, but {method} combines the frequencies of its range, "
-                "where one taper's Fourier coefficients are correlated with the other "
-                "tapers', so the interval can be too narrow (see the Notes of "
-                "Connectivity.jackknife). Pass leave_out='trial' to leave out one whole "
-                f"trial at a time; these data have {n_trials}."
-            )
-            raise ValueError(msg)
         coefficients = self._fourier_coefficients
         observation_axis, n_observations = units.axis, units.n_units
         observation_weights = self._observation_weights
@@ -4181,7 +4175,7 @@ class Connectivity:
             if n_valid < _MIN_JACKKNIFE_REPLICATES:
                 raise ValueError(
                     self._leave_out_message(
-                        "count", units, leave_out, band_statistic, n_valid=n_valid
+                        "count", units, leave_out, over_frequencies, n_valid=n_valid
                     )
                 )
             omitted_units = np.flatnonzero(
@@ -4246,6 +4240,8 @@ class Connectivity:
                     msg = f"jackknife requires a real array result from {method!r}."
                     raise TypeError(msg)
                 replicates.append(reduce_to_bands(np.asarray(replicate)))
+                # Free this replicate's coefficients and cached matrices.
+                del subset, subset_weights, replicate_connectivity, replicate
         finally:
             _emit_migration_notices.reset(token)
 
@@ -4268,8 +4264,6 @@ class Connectivity:
                 resolved_transformation = "identity"
         else:
             resolved_transformation = transformation
-        # Free the last replicate's coefficients and cached matrices.
-        del subset, subset_weights, replicate_connectivity, replicate
         leave_one_out = np.stack(replicates, axis=0)
         # The stack is a copy: free the list before the interval's temporaries.
         replicates.clear()
@@ -4315,27 +4309,7 @@ class Connectivity:
         if interval_center == "bias_corrected":
             result = self._interval_within_range(result, method)
         if phase_concentration is not None:
-            lower, upper = result.confidence_interval
-            # Phases reported as unresolved (the whole circle) have had their warning.
-            n_spread = int(
-                np.count_nonzero(
-                    (phase_concentration < _MIN_BAND_PHASE_CONCENTRATION)
-                    & (upper - lower < 2 * np.pi)
-                )
-            )
-            if n_spread:
-                msg = (
-                    f"jackknife: in {n_spread} of {full_estimate.size} band values of "
-                    f"{method} the phases of the band's bins are spread around the "
-                    "circle (mean resultant length below "
-                    f"{_MIN_BAND_PHASE_CONCENTRATION}), so their circular mean does not "
-                    "describe them, however narrow its interval. A time lag turns the "
-                    "phase with frequency: where it turns more than a full cycle across "
-                    "the band, the band's mean phase can be opposite to the phase at its "
-                    "center. Use narrower bands, or measure the lag instead "
-                    "(phase_slope_index, delay)."
-                )
-                warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
+            self._warn_of_spread_band_phases(result, phase_concentration, method)
         # A replicate that does not count in a bin is the estimate there, so one
         # that is NaN counts. Bins with too few units have had their warning.
         n_undefined = int(
@@ -4371,6 +4345,36 @@ class Connectivity:
             leave_out=leave_out,
             leave_out_unit=units.kind,
         )
+
+    @staticmethod
+    def _warn_of_spread_band_phases(
+        result: JackknifeResult,
+        phase_concentration: NDArray[np.floating],
+        method: str,
+    ) -> None:
+        """Warn of band phases whose circular mean does not describe the band."""
+        lower, upper = result.confidence_interval
+        # Phases reported as unresolved (the whole circle) have had their warning.
+        n_spread = int(
+            np.count_nonzero(
+                (phase_concentration < _MIN_BAND_PHASE_CONCENTRATION)
+                & (upper - lower < 2 * np.pi)
+            )
+        )
+        if not n_spread:
+            return
+        msg = (
+            f"jackknife: in {n_spread} of {phase_concentration.size} band values of "
+            f"{method} the phases of the band's bins are spread around the "
+            "circle (mean resultant length below "
+            f"{_MIN_BAND_PHASE_CONCENTRATION}), so their circular mean does not "
+            "describe them, however narrow its interval. A time lag turns the "
+            "phase with frequency: where it turns more than a full cycle across "
+            "the band, the band's mean phase can be opposite to the phase at its "
+            "center. Use narrower bands, or measure the lag instead "
+            "(phase_slope_index, delay)."
+        )
+        warnings.warn(msg, UserWarning, stacklevel=stacklevel_outside_package())
 
     def _interval_within_range(self, result: JackknifeResult, method: str) -> JackknifeResult:
         """A bias-corrected interval with its bounds clipped to ``method``'s range.

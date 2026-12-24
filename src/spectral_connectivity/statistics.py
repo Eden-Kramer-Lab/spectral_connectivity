@@ -519,9 +519,9 @@ def jackknife_confidence_interval(
         Full-sample estimate of a real-valued measure.
     replicates : array, shape (n_replicates, ...)
         Replicates with one unit (a trial, taper or segment) omitted each,
-        stacked on the first axis; the remaining axes must match ``estimate``. A NaN replicate is
-        an undefined value of the measure and makes its element's interval
-        NaN; mark a replicate that should not count with
+        stacked on the first axis; the remaining axes must match ``estimate``.
+        A NaN replicate is an undefined value of the measure and makes its
+        element's interval NaN; mark a replicate that should not count with
         ``replicate_is_valid`` instead.
     confidence_level : float, default=0.95
         Two-sided coverage of the interval, in (0, 1). The critical value is
@@ -597,9 +597,9 @@ def jackknife_confidence_interval(
     2 or 3 trials beside one of many covered 88-90% in simulation. To compare
     two groups of different observations, jackknife the transformed values of
     each group (``transformation="identity"``) and combine their standard
-    errors, ``sqrt(se_a**2 + se_b**2)``, with a Student t critical value on the Welch-Satterthwaite
-    degrees of freedom, ``(se_a**2 + se_b**2)**2 / (se_a**4 / (n_a - 1) +
-    se_b**4 / (n_b - 1))``.
+    errors, ``sqrt(se_a**2 + se_b**2)``, with a Student t critical value on
+    the Welch-Satterthwaite degrees of freedom, ``(se_a**2 + se_b**2)**2 /
+    (se_a**4 / (n_a - 1) + se_b**4 / (n_b - 1))``.
 
     For ``"circular"`` the replicates are unwrapped onto the branch nearest the
     estimate, the interval is formed on that linear scale, and the bounds are
