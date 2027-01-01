@@ -1260,24 +1260,34 @@ def test_winding_number_is_not_counted_where_the_phase_jumps_between_bins():
 
 @_BOTH_FACTORIZATION_PATHS
 def test_a_factor_that_is_not_minimum_phase_warns_on_both_paths(real_signals, monkeypatch):
-    """From the start ``chol(R0)ᵀ``, the exact spectrum of this dense VAR
-    of signals of comparable power converges to a factor whose determinant
-    winds once around zero, on the two-sided path and on the half-spectrum
-    one that real signals take, where the determinant on the negative
-    frequencies is mirrored from the others before its winding is counted.
-    From the covariant start (``U Uᵀ = R0``) it factors without a
-    warning."""
+    """Starting from a causal non-minimum-phase initial guess (the normal start
+    multiplied by a real-symmetric causal all-pass Blaschke factor), Wilson
+    converges to a factor whose determinant winds once around zero, on both
+    the two-sided path and the half-spectrum path (where negative frequencies
+    are mirrored before counting the winding). From the normal start it factors
+    without a warning."""
     coefficients, noise_covariance = _dense_stable_var(3, 1, 0.99, seed=857449258)
     spectrum = _analytic_var(coefficients, noise_covariance, 4096)[2]
     spectrum = to_device(_mirrored(spectrum) if real_signals else spectrum)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         minimum_phase_decomposition(spectrum[np.newaxis])
-    monkeypatch.setattr(
-        mpd_module,
-        "_reverse_cholesky",
-        lambda matrices: xp.linalg.cholesky(matrices).swapaxes(-1, -2),
-    )
+
+    original_initial_conditions = mpd_module._get_initial_conditions
+
+    def non_minimum_phase_start(cross_spectral_matrix, n_fft_samples=None):
+        start = original_initial_conditions(cross_spectral_matrix, n_fft_samples)
+        n_fft = cross_spectral_matrix.shape[-3] if n_fft_samples is None else n_fft_samples
+        n_freq = cross_spectral_matrix.shape[-3]
+        delay = np.exp(-2j * np.pi * np.arange(n_freq) / n_fft)
+        all_pass = np.broadcast_to(
+            np.eye(cross_spectral_matrix.shape[-1], dtype=complex),
+            (n_freq, cross_spectral_matrix.shape[-1], cross_spectral_matrix.shape[-1]),
+        ).copy()
+        all_pass[:, 0, 0] = (delay - 0.5) / (1.0 - 0.5 * delay)
+        return start @ to_device(all_pass)
+
+    monkeypatch.setattr(mpd_module, "_get_initial_conditions", non_minimum_phase_start)
     with pytest.warns(UserWarning, match="not minimum phase for 1 of 1 sub-spectrum"):
         factor = minimum_phase_decomposition(spectrum[np.newaxis])
     assert to_host(mpd_module._determinant_winding_number(factor))[0] == pytest.approx(-1)
@@ -1300,3 +1310,113 @@ def test_an_infinite_power_window_is_unconverged_without_a_runtime_warning():
             factor = to_host(minimum_phase_decomposition(to_device(spectrum)))
     assert np.isnan(factor[1]).all()
     assert np.isfinite(factor[0]).all()
+
+
+@pytest.mark.parametrize("n_fft", [16, 17])
+@_BOTH_FACTORIZATION_PATHS
+def test_get_causal_signal_satisfies_wilson_hermitian_splitting_identity(n_fft, real_signals):
+    """Wilson's plus operator splits any Hermitian spectrum so ``[Psi]_+ + [Psi]_+^H == Psi``.
+
+    At lag 0, only the diagonal is halved while the strictly upper triangle is
+    kept full and the strictly lower triangle is zeroed. Halving all of lag 0
+    before zeroing the lower triangle dropped half of the lag-0 off-diagonal,
+    violating ``[Psi]_+ + [Psi]_+^H == Psi`` for every multi-signal input.
+    """
+    dtype = float if real_signals else complex
+    psi = _cross_spectrum_of(_lagged_signals(n_fft, np.random.default_rng(3), dtype=dtype))
+    psi = psi + np.eye(psi.shape[-1])
+    psi_device = to_device(psi)
+    tril = _tril(psi_device)
+    if real_signals:
+        n_nonnegative = n_fft // 2 + 1
+        half_plus = _get_causal_signal(
+            psi_device[..., :n_nonnegative, :, :], n_fft, lower_triangular_ind=tril
+        )
+        plus = to_host(_to_two_sided(half_plus, n_fft))
+    else:
+        plus = to_host(_get_causal_signal(psi_device, lower_triangular_ind=tril))
+
+    reconstructed = plus + plus.conj().swapaxes(-1, -2)
+    np.testing.assert_allclose(reconstructed, psi, rtol=0, atol=1e-13 * np.abs(psi).max())
+
+    lags = ifft(plus, axis=-3)
+    lower = np.tril_indices(psi.shape[-1], k=-1)
+    np.testing.assert_allclose(lags[..., 0, lower[0], lower[1]], 0.0, rtol=0, atol=1e-14)
+    np.testing.assert_allclose(lags[..., n_fft // 2 + 1 :, :, :], 0.0, rtol=0, atol=1e-14)
+
+
+def test_wilson_converges_quadratically_on_real_and_complex_spectra():
+    """With the exact lag-0 plus operator, Wilson's Newton iteration converges
+    within 25 iterations to tolerance 1e-12 on both a real VAR(1) and a
+    strongly correlated complex white spectrum.
+
+    Regression: halving the strictly upper triangle at lag 0 degraded Newton
+    convergence to linear rate 1/2, so both spectra needed 40 iterations and
+    returned NaN with a non-convergence warning at max_iterations=25.
+    """
+    coefficients = np.array([[[0.8, 0.5], [0.0, 0.8]]])
+    noise_covariance = np.array([[1.0, 0.95], [0.95, 1.0]])
+    _, transfer, var_spectrum = _analytic_var(coefficients, noise_covariance, 256)
+    expected_var_factor = (
+        transfer @ np.linalg.cholesky(noise_covariance[::-1, ::-1])[::-1, ::-1]
+    )
+
+    complex_cov = np.array([[1.0, 0.999j], [-0.999j, 1.0]])
+    complex_spectrum = np.broadcast_to(complex_cov, (1, 16, 2, 2)).copy()
+    expected_complex_factor = np.broadcast_to(
+        np.linalg.cholesky(complex_cov[::-1, ::-1])[::-1, ::-1], (1, 16, 2, 2)
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        var_factor = to_host(
+            minimum_phase_decomposition(
+                to_device(_mirrored(var_spectrum)[np.newaxis]),
+                tolerance=1e-12,
+                max_iterations=25,
+            )
+        )[0]
+        complex_factor = to_host(
+            minimum_phase_decomposition(
+                to_device(complex_spectrum), tolerance=1e-12, max_iterations=25
+            )
+        )
+
+    assert (
+        _reconstruction_error(_mirrored(var_spectrum)[np.newaxis], var_factor[np.newaxis])[0]
+        < 1e-12
+    )
+    np.testing.assert_allclose(
+        var_factor, expected_var_factor, rtol=0, atol=1e-11 * np.abs(expected_var_factor).max()
+    )
+    assert _reconstruction_error(complex_spectrum, complex_factor)[0] < 1e-12
+    np.testing.assert_allclose(complex_factor, expected_complex_factor, rtol=0, atol=1e-11)
+
+
+@_BOTH_FACTORIZATION_PATHS
+def test_wilson_converges_to_minimum_phase_from_transposed_cholesky_start(
+    real_signals, monkeypatch
+):
+    """Restoring Wilson's plus operator preserves positive-realness of each
+    update so even the non-covariant ``chol(R0)^T`` start converges to the true
+    minimum-phase factor on seed 857449258 (which previously wound once around
+    zero and erred by 3.0e-2)."""
+    coefficients, noise_covariance = _dense_stable_var(3, 1, 0.99, seed=857449258)
+    _, transfer, spectrum = _analytic_var(coefficients, noise_covariance, 4096)
+    expected = transfer @ np.linalg.cholesky(noise_covariance[::-1, ::-1])[::-1, ::-1]
+    spectrum_in = to_device(_mirrored(spectrum) if real_signals else spectrum)
+    monkeypatch.setattr(
+        mpd_module,
+        "_reverse_cholesky",
+        lambda matrices: xp.linalg.cholesky(matrices).swapaxes(-1, -2),
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        factor = to_host(minimum_phase_decomposition(spectrum_in[np.newaxis]))[0]
+
+    assert to_host(mpd_module._determinant_winding_number(to_device(factor[np.newaxis])))[
+        0
+    ] == pytest.approx(0.0, abs=1e-12)
+    row_scale = np.abs(expected).max(axis=(0, 2), keepdims=True)
+    assert (np.abs(factor - expected).max(axis=(0, 2), keepdims=True) / row_scale).max() < 1e-6
