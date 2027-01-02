@@ -293,14 +293,20 @@ def _get_causal_signal(
     n_fft_samples: int | None = None,
     *,
     lower_triangular_ind: tuple[NDArray[np.intp], NDArray[np.intp]],
+    diagonal_ind: NDArray[np.intp] | None = None,
 ) -> NDArray[np.complexfloating]:
     """Extract causal part of linear predictor (plus operator).
 
     Implements the "plus" operator from the Wilson algorithm by:
-    1. Taking half the roots on the unit circle (zero lag, and on an even grid
-       the lag ``n / 2``, which is its own negative there)
-    2. Taking all roots inside the unit circle (positive lags)
-    3. Making zero-lag term upper triangular
+    1. Keeping all positive lags (roots inside the unit circle) and zeroing
+       negative lags
+    2. At lag 0, halving the diagonal, keeping the strictly upper triangle
+       intact, and zeroing the strictly lower triangle (upper triangular with
+       ``B_0 + B_0ᴴ = C_0``)
+    3. On an even grid, halving lag ``n / 2``, which is its own negative there
+
+    With these weights ``[Psi]_+ + [Psi]_+ᴴ = Psi`` at every frequency bin,
+    which preserves positive-realness of the update and quadratic convergence.
 
     This gives A_(t+1)(Z) / A_(t)(Z) in the Wilson algorithm notation.
 
@@ -320,6 +326,9 @@ def _get_causal_signal(
         ``xp.tril_indices(n_signals, k=-1)``. CuPy's ``tril_indices``
         synchronizes the device (it calls ``nonzero``), so the Wilson iteration
         computes it once and passes it to every call.
+    diagonal_ind : array of int, optional
+        ``xp.arange(n_signals)``, computed once by the Wilson iteration to
+        avoid allocating it every step.
 
     Returns
     -------
@@ -331,9 +340,9 @@ def _get_causal_signal(
     Notes
     -----
     The plus operator is a key component of the Wilson algorithm for
-    minimum phase decomposition. It ensures causality by zeroing out
-    negative lag components and enforcing upper triangular structure
-    at zero lag.
+    minimum phase decomposition. It enforces causality by zeroing negative lag
+    components and upper triangular structure at zero lag while preserving
+    ``[Psi]_+ + [Psi]_+ᴴ = Psi``.
     """
     if n_fft_samples is None:
         n_lags = linear_predictor.shape[-3]
@@ -342,12 +351,16 @@ def _get_causal_signal(
         n_lags = n_fft_samples
         linear_predictor_coefficients = irfft(linear_predictor, n=n_fft_samples, axis=-3)
 
-    # Take half of the roots on the unit circle
-    linear_predictor_coefficients[..., 0, :, :] *= 0.5
-
-    # Make the unit circle roots upper triangular. Use xp (not np) so the
-    # index arrays match the array backend (mixing a NumPy index array with a
-    # CuPy array is a GPU-only footgun).
+    # At lag 0, B_0 = 0.5 * diag(C_0) + triu(C_0, 1) is the unique upper-triangular
+    # matrix satisfying B_0 + B_0^H = C_0 for Hermitian C_0. Halving all of C_0
+    # before zeroing the strictly lower triangle leaves only half of the
+    # off-diagonal in B_0 + B_0^H, degrading quadratic Newton convergence to
+    # linear rate 1/2 and breaking positive-realness of the update. Use xp (not
+    # np) so the index arrays match the array backend (mixing a NumPy index array
+    # with a CuPy array is a GPU-only footgun).
+    if diagonal_ind is None:
+        diagonal_ind = xp.arange(linear_predictor_coefficients.shape[-1])
+    linear_predictor_coefficients[..., 0, diagonal_ind, diagonal_ind] *= 0.5
     linear_predictor_coefficients[..., 0, lower_triangular_ind[0], lower_triangular_ind[1]] = 0
 
     # Take only the roots inside the unit circle (positive lags). On an even
@@ -1125,6 +1138,7 @@ def _minimum_phase_factor_and_flags(
     minimum_phase_factor = xp.broadcast_to(initial, working_cross_spectral_matrix.shape).copy()
     # Computed once: CuPy's tril_indices synchronizes the device.
     lower_triangular_ind = xp.tril_indices(n_signals, k=-1)
+    diagonal_ind = xp.arange(n_signals)
 
     for iteration in range(max_iterations):
         # ``int(is_converged.sum())`` would sync the device (and reduce on CPU)
@@ -1154,6 +1168,7 @@ def _minimum_phase_factor_and_flags(
                 linear_predictor,
                 half_spectrum_n_fft,
                 lower_triangular_ind=lower_triangular_ind,
+                diagonal_ind=diagonal_ind,
             ),
         )
 

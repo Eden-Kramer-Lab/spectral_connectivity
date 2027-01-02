@@ -670,10 +670,10 @@ def test_pairwise_granger_of_a_chain_with_shared_slow_dynamics(rho, rtol):
 @pytest.mark.cpu_only(reason="the replaced start is computed with NumPy")
 def test_the_chain_check_catches_an_unscaled_factorization(monkeypatch):
     """The defect the rho 0.99 chain guards against lies far outside its
-    allowance: with the factorization's previous start (the transposed lower
-    Cholesky factor of the zero-lag matrix) and without its scaling of the
-    signals to unit power, Wilson converged, without a warning, to a factor
-    that is not minimum phase, and 2 -> 0, exactly 0, came out 3.9."""
+    allowance: with the 2.x factorization's transposed lower Cholesky start,
+    no unit-power scaling, and lag-0 off-diagonal halving in the plus operator,
+    Wilson converged without a warning to a factor that is not minimum phase,
+    and 2 -> 0, exactly 0, came out 3.9."""
     from spectral_connectivity import minimum_phase_decomposition as decomposition
     from spectral_connectivity._backend import xp
 
@@ -691,8 +691,31 @@ def test_the_chain_check_catches_an_unscaled_factorization(monkeypatch):
             xp.zeros(batch_shape, dtype=bool),
         )
 
+    def halved_lag0_causal_signal(
+        linear_predictor, n_fft_samples=None, *, lower_triangular_ind, diagonal_ind=None
+    ):
+        # Pre-fix 2.x plus operator that halved the entire lag-0 matrix before
+        # zeroing the strictly lower triangle.
+        n_lags = linear_predictor.shape[-3] if n_fft_samples is None else n_fft_samples
+        coeffs = (
+            decomposition.ifft(linear_predictor, axis=-3)
+            if n_fft_samples is None
+            else decomposition.irfft(linear_predictor, n=n_fft_samples, axis=-3)
+        )
+        coeffs[..., 0, :, :] *= 0.5
+        coeffs[..., 0, lower_triangular_ind[0], lower_triangular_ind[1]] = 0
+        if n_lags % 2 == 0:
+            coeffs[..., n_lags // 2, :, :] *= 0.5
+        coeffs[..., n_lags // 2 + 1 :, :, :] = 0
+        return (
+            decomposition.rfft(coeffs, axis=-3)
+            if n_fft_samples is not None
+            else decomposition.fft(coeffs, axis=-3)
+        )
+
     monkeypatch.setattr(decomposition, "_get_initial_conditions", transposed_cholesky_start)
     monkeypatch.setattr(decomposition, "_signal_scale", unit_scale)
+    monkeypatch.setattr(decomposition, "_get_causal_signal", halved_lag0_causal_signal)
     coefficients, noise_covariance = _shared_dynamics_chain(0.99)
     var = _var((coefficients, noise_covariance))
     granger = _directed(

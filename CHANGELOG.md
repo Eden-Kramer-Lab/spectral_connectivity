@@ -1357,6 +1357,13 @@ builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
   by 1e-4 to 0.1 for data at 1e-6 of unit variance (microvolt signals stored
   in volts) in the cases run, and by more below that. Recompute directed
   results from small-amplitude data.
+- The Wilson plus operator (`_get_causal_signal`) halves only the diagonal of
+  the lag-0 matrix while keeping its strictly upper triangle intact (and
+  zeroing its strictly lower triangle), so `[Psi]_+ + [Psi]_+ᴴ = Psi` holds at
+  every frequency bin. Previously it halved the entire lag-0 matrix before
+  zeroing the strictly lower triangle, dropping half of the lag-0 off-diagonal,
+  degrading quadratic Newton convergence to linear rate 1/2 on multi-signal
+  inputs, and breaking positive-realness of the update.
 - The Wilson factorization behind every directed measure starts from a
   factor covariant under rescaling the signals (`U` with `U Uᵀ = R0`, not
   `chol(R0)ᵀ`, for the zero-lag matrix `R0`), so the factor of `D S D` is
