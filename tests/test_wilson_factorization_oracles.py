@@ -351,3 +351,17 @@ def test_pairwise_granger_of_an_estimate_matches_the_riccati_factors_of_its_pair
     np.testing.assert_allclose(
         result[..., off_diagonal], expected[..., off_diagonal], atol=1e-5, rtol=0
     )
+
+
+@pytest.mark.parametrize("n_fft", [63, 64])
+def test_extreme_power_white_spectra(n_fft: int) -> None:
+    """Finite white spectra have a constant factor even at float64 extremes."""
+    powers = np.array([1e307, 1.0, 1e-310])
+    spectra = np.broadcast_to(powers[:, None, None, None], (3, n_fft, 1, 1)).astype(
+        np.complex128
+    )
+    with np.errstate(over="raise", divide="raise"):
+        factors = minimum_phase_decomposition(spectra)
+    np.testing.assert_allclose(
+        factors[..., 0, 0] / np.sqrt(powers[:, None]), 1, rtol=1e-12, atol=0
+    )
