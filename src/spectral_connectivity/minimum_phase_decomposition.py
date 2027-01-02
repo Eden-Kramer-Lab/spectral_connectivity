@@ -147,15 +147,20 @@ def _signal_scale(
     no_power : NDArray[bool], shape (...)
         Sub-spectra where no signal has finite, positive power.
     """
-    # Accumulate in the wider dtype: a float32 mean of powers near 1e37
-    # overflows to Inf.
-    power = xp.mean(
-        xp.diagonal(cross_spectral_matrix, axis1=-2, axis2=-1).real,
-        axis=-2,
-        dtype=xp.result_type(cross_spectral_matrix.real.dtype, xp.float64),
+    # Even a finite float64 spectrum can overflow the sum in mean(), or
+    # underflow the mean of a sparse subnormal spectrum. Normalize extreme
+    # channels before reducing and restore their scale after the square root.
+    dtype = xp.result_type(cross_spectral_matrix.real.dtype, xp.float64)
+    diagonal = xp.diagonal(cross_spectral_matrix, axis1=-2, axis2=-1).real.astype(
+        dtype, copy=False
     )
+    peak = xp.max(diagonal, axis=-2)
+    limits = xp.finfo(dtype)
+    extreme = (peak >= limits.max / diagonal.shape[-2]) | (peak < limits.tiny)
+    divisor = xp.where(extreme & xp.isfinite(peak) & (peak > 0), peak, 1)
+    power = xp.mean(diagonal / divisor[..., xp.newaxis, :], axis=-2)
     has_power = xp.isfinite(power) & (power > 0)
-    scale = xp.sqrt(xp.where(has_power, power, 1))
+    scale = xp.sqrt(xp.where(has_power, power, 1)) * xp.sqrt(divisor)
     no_power = ~xp.any(has_power, axis=-1)
     white = (power == 0) & ~no_power[..., xp.newaxis]
     weakest = xp.min(xp.where(has_power, scale, xp.inf), axis=-1, keepdims=True)
@@ -1087,10 +1092,10 @@ def _minimum_phase_factor_and_flags(
     with np.errstate(invalid="ignore"):
         working_cross_spectral_matrix = (
             working_cross_spectral_matrix
-            / (
-                signal_scale[..., xp.newaxis, :, xp.newaxis]
-                * signal_scale[..., xp.newaxis, xp.newaxis, :]
-            )
+            # Divide separately. Complex division can overflow the reciprocal
+            # of the product even when the normalized spectrum is O(1).
+            / signal_scale[..., xp.newaxis, :, xp.newaxis]
+            / signal_scale[..., xp.newaxis, xp.newaxis, :]
         ).astype(working_dtype, copy=False)
     # A signal with no power has a zero row and column in S, which would make
     # the zero-lag matrix singular: its window would start from the Cholesky

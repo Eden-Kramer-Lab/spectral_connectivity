@@ -987,6 +987,10 @@ Entries marked *Unreleased* fix defects that existed only in development
 builds after 2.0.1, or in features 2.0.1 did not have: nothing computed with
 2.x is affected by them.
 
+- Wilson factorization now handles finite white spectra whose float64 power
+  overflows when summed across frequencies or whose reciprocal overflows
+  during normalization. These could return NaN with a singularity warning.
+
 - *Unreleased:* `Connectivity.jackknife` of a measure defined on a
   `Connectivity` subclass failed with `AttributeError` after computing the
   estimate (the replicates were rebuilt as plain `Connectivity`), and a
